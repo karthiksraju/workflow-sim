@@ -28,9 +28,36 @@ zero. Wall-clock reads, asyncio timers and absolute Celery ETAs share this origi
 Omitting it preserves the old default request and configuration shape.
 
 `project_dir` defaults to the caller's directory and supplies Python import
-resolution. The child's current directory is temporary. Dependencies must be
-installed in the caller's environment; caller `PYTHONPATH` is ignored. Other
-non-Python environment variables are inherited, including credentials if present.
+resolution; `path=[...]` (CLI `--path`, repeatable) adds further import roots. The
+child's current directory is temporary. Dependencies must be installed in the
+caller's environment; caller `PYTHONPATH` is ignored (a `ModuleNotFoundError` says
+so). For a source tree on `--path` with a `pyproject.toml` or `setup.cfg`, the
+worker writes package metadata (name, version, entry points) so
+`importlib.metadata` works; `dists=[{"name", "version"}]` (CLI `--dist NAME=VERSION`)
+adds others. Other non-Python environment variables are inherited, including
+credentials if present. Before the adapter loads, the worker sets known offline
+switches if unset (`LITELLM_LOCAL_MODEL_COST_MAP`, `AWS_EC2_METADATA_DISABLED`,
+Hugging Face/Transformers offline, telemetry off), answers
+`ctypes.util.find_library` without a subprocess, and gives `uuid.getnode` a
+seeded node instead of probing interfaces.
+
+### Why a run is UNSUPPORTED
+
+`evidence.unsupported` lists every reason: a blocked network, DNS or subprocess
+call with the code that made it (even when the application caught the error);
+script calls on fakeredis without the `lupa` Lua engine (Lua locks did not run);
+a connected socket opened outside Python's `socket` module that is not a declared
+boundary (Linux, sampled from `/proc`); unsupported Celery features or versions.
+Celery is optional: without `workflow-sim[celery]`, or with a version outside
+5.6.x, publishing a task is UNSUPPORTED instead of failing at import.
+
+### Failure detail
+
+Task and callback failures in `evidence.report` carry a `traceback` with
+application frames first. A setup error includes one in `error`. A wall-timeout
+`INCOMPLETE` names `--wall-timeout`, the phase that was running (adapter import,
+factory, which scenario item or task) and the busiest application frames from a
+stack sample. `provenance.runner.wall_timeout` records the limit used.
 
 ## Context
 
@@ -40,6 +67,19 @@ non-Python environment variables are inherited, including credentials if present
   and reads actual final state after the horizon. Names must be unique. Comparison
   uses canonical JSON, including types: `true` differs from `1`.
 - `record(event, **json_data)` records an immutable, causally attributed event.
+- Values given to `expect` and `record` are JSON-normalized at the boundary:
+  tuples become lists; any other non-JSON value fails with its JSON path and
+  type (for example `expect['seen'].actual.a: set`).
+- `declare_boundary(name, host=, port=)` or `(name, path=)` allows and records a
+  live local service this run deliberately uses (a disposable database). The
+  run is no longer hermetic and the ledger says so.
+- `cleanup(fn)` runs after the checks are evaluated; failures are logged, not
+  verdict-changing.
+- `workflow_sim.contrib.django`: `sqlite_database(ctx, settings_module=...)`
+  migrates once into a cached template keyed by the migration files' hash and
+  copies it per run; `postgres_clone(ctx, template=..., host=, port=)` creates a
+  fresh database from a migrated template per run through a declared boundary
+  and drops it afterwards.
 - `inputs`, `project_dir`, `scratch_dir` provide scenario inputs and paths.
 - `engine` exposes the experimental kernel for advanced adapters. Its API has no
   compatibility promise during alpha; ordinary adapters should use the methods above.

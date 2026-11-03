@@ -4,7 +4,7 @@ Run Python async/Celery workflows with virtual time, retries and failures. Check
 what they wrote or delivered, including duplicate effects and unfinished work.
 Each run uses a fresh process.
 
-**Alpha · CPython 3.12 · Linux and macOS · [MIT license](LICENSE).**
+**Alpha · CPython 3.12–3.13 · Linux and macOS · [MIT license](LICENSE).**
 The repository is public. Install from GitHub; there is no PyPI release yet.
 
 You supply real workflow code, models of its external systems, and assertions.
@@ -27,14 +27,15 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then crea
 trial project. uv obtains a compatible Python and manages the environment:
 
 ```sh
-uv init --bare --python '>=3.12,<3.13' workflow-sim-trial
+uv init --bare --python '>=3.12,<3.14' workflow-sim-trial
 cd workflow-sim-trial
-uv add --dev 'workflow-sim @ git+https://github.com/karthiksraju/workflow-sim.git@v0.1.0a5'
+uv add --dev 'workflow-sim[celery] @ git+https://github.com/karthiksraju/workflow-sim.git@v0.1.0a5'
 uv run workflow-sim workflow_sim.examples.retry:build --duration 10 --output result.json
 ```
 
 In an existing uv project, use the same `uv add --dev` command. Its Python requirement
-must fit this alpha's `>=3.12,<3.13` range. Commit the application's `uv.lock` to
+must fit the `>=3.12,<3.14` range. Celery is an extra: install `workflow-sim[celery]`
+for Celery apps (5.6.x); plain asyncio apps need no Celery at all. Commit the application's `uv.lock` to
 retain its resolved dependencies. Dev dependencies still share uv's version
 resolution; if the application's Celery or Python requirements conflict, use a
 separate trial environment rather than changing the application's constraints.
@@ -74,6 +75,20 @@ ln -s "$PWD/skills/workflow-sim" ~/.agents/skills/workflow-sim
 
 Use your agent's configured skill directory if different. Example request: “Use workflow-sim to
 reproduce duplicate refunds in this project and validate the fix.”
+
+## Before the first real run
+
+```sh
+uv run workflow-sim doctor my_adapter:build --project-dir . --path src
+```
+
+`doctor` checks the interpreter, Celery support and fakeredis/lupa, then runs the
+adapter at t=0 in the guarded worker and prints a `FIX:` line for each problem:
+modules missing from the worker's path, blocked import-time calls (with the
+caller), non-JSON check values, package metadata a source tree lacks. Use
+`--path DIR` for extra import roots (the worker ignores `PYTHONPATH`), `--dist
+NAME=VERSION` for an uninstalled tree that reads its own version, and
+`--summary` to print a short result instead of the full JSON.
 
 ## Connect a workflow
 
@@ -131,6 +146,9 @@ unaccounted publication paths whose old PASS results need rerunning.
 Use trusted adapters in a disposable environment without production credentials.
 Process cleanup and network guards are not a security sandbox; files, environment
 variables and native extensions remain accessible. See [security](SECURITY.md).
+On Linux the worker also audits open sockets, so a C client (libpq, for example)
+that connects around the Python guard makes the run `UNSUPPORTED` unless the
+adapter declares that service with `ctx.declare_boundary`.
 
 The scheduler models supported asyncio, thread-pool and Celery behavior. It does
 not reproduce a live broker, database or every thread interleaving. The default
