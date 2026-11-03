@@ -15,6 +15,12 @@ _NOISE = ('/workflow_sim/', '/celery/', '/kombu/', '/billiard/', '/asyncio/',
           '/concurrent/futures/', '/threading.py', '/contextvars', '/time_machine',
           '<frozen importlib', '/importlib/__init__.py')
 _phase_path: Optional[str] = None
+_hooks: list = []
+
+
+def on_phase(fn) -> None:
+    """Run ``fn()`` at every phase change (cheap samplers only)."""
+    _hooks.append(fn)
 
 
 def trim(exc: BaseException, limit: int = 12) -> str:
@@ -57,6 +63,11 @@ def set_phase_file(path: str) -> None:
 
 def phase(text: str) -> None:
     """Record the current phase (best effort, never raises)."""
+    for fn in _hooks:
+        try:
+            fn()
+        except Exception:  # noqa: BLE001 - a sampler must never break a run
+            pass
     if _phase_path is None:
         return
     try:

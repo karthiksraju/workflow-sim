@@ -174,6 +174,7 @@ def execute(request, attempt, project, scratch):
     _install_dist_shims(scratch)
     guard(violations)
     audit.start()
+    _diag.on_phase(audit.sample)
     try:
         from .engine import Engine
         from .context import Context
