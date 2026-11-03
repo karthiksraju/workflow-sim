@@ -37,6 +37,7 @@ import contextlib
 import contextvars
 import heapq
 import random
+import sys
 import threading
 import time as _real_time
 import uuid
@@ -1243,9 +1244,13 @@ class _Submission:
 # waited for: by its pool's ``shutdown``, by concurrent.futures' exit hook, or by the
 # interpreter's join of non-daemon threads. These are CPython 3.12 internals; without
 # them pool work under the engine is refused (UnsupportedFeature), not left to hang.
-_EXIT_JOINS_KNOWN = all(hasattr(m, a) for m, a in ((_cf_thread, "_threads_queues"),
-                                                     (threading, "_shutdown_locks"),
-                                                     (threading, "_shutdown_locks_lock")))
+# CPython 3.13 dropped threading._shutdown_locks. There the public worker still
+# cannot hang on an abandoned pool thread (it ends with os._exit), so only the
+# concurrent.futures exit queue is detached; in-process Engine use on 3.13 may
+# wait for such threads at interpreter shutdown.
+_SHUTDOWN_LOCKS = all(hasattr(threading, a) for a in ("_shutdown_locks", "_shutdown_locks_lock"))
+_EXIT_JOINS_KNOWN = hasattr(_cf_thread, "_threads_queues") and (
+    _SHUTDOWN_LOCKS or sys.version_info[:2] == (3, 13))
 
 
 def _detach_from_exit_joins(thread: threading.Thread, executor: Any) -> None:
@@ -1260,7 +1265,7 @@ def _detach_from_exit_joins(thread: threading.Thread, executor: Any) -> None:
             threads.discard(thread)      # its pool may start a replacement worker
         _cf_thread._threads_queues.pop(thread, None)
     lock = getattr(thread, "_tstate_lock", None)
-    if lock is not None:
+    if lock is not None and _SHUTDOWN_LOCKS:
         with threading._shutdown_locks_lock:
             threading._shutdown_locks.discard(lock)
 

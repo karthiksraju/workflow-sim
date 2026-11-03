@@ -60,11 +60,11 @@ def sqlite_database(ctx, *, settings_module=None, aliases=('default',), cache_di
         tmp = template.with_suffix('.tmp')
         shutil.copyfile(db, tmp)
         os.replace(tmp, template)
-        ctx.record('django_template_built', template=template.name)
+        # Not recorded in the ledger: a first run must hash like later ones.
     else:
         connections.close_all()
         shutil.copyfile(template, db)
-        ctx.record('django_template_copied', template=template.name)
+        pass
     return str(db)
 
 

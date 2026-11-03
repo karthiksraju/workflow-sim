@@ -257,7 +257,12 @@ class VirtualCelery:
                 driver.reject(f"{label} is not modelled; use a registered task's apply_async/delay or replace the boundary")
             return blocked
 
+        from celery import canvas as _canvas  # noqa: PLC0415
         for owner, name, label in (
+                # Chords need a result backend's join; without this they reach
+                # the configured Redis and surface as a blocked DNS lookup.
+                (_canvas._chord, "apply_async", "Celery chord"),
+                (_canvas._chord, "run", "Celery chord"),
                 (Celery, "send_task", "Celery.send_task"),
                 (Producer, "publish", "Kombu Producer.publish"),
                 (VirtualChannel, "basic_publish", "Kombu virtual Channel.basic_publish"),
