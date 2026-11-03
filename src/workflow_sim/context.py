@@ -6,7 +6,7 @@ import json
 import math
 from datetime import timedelta
 from pathlib import Path
-from .contracts import encode, json_value
+from .contracts import encode, json_value, jsonable
 from . import runtime
 
 
@@ -41,20 +41,19 @@ class Context:
             raise ValueError('check names must be nonempty and unique')
         if not callable(actual):
             raise ValueError('actual must be a callable reading final observable state')
-        json_value(expected)
+        expected = jsonable(expected, f'expect[{name!r}].expected')
         self._checks.append((name, actual, json.loads(encode(expected))))
 
     def record(self, event: str, **data):
         """Add a causally attributed event; only JSON data is accepted."""
         if not isinstance(event, str) or not event:
             raise ValueError('event must be a nonempty string')
-        json_value(data)
+        data = jsonable(data, f'record[{event!r}]')
         self.engine.ledger.add('application', event, data=data)
 
     def _evaluate(self):
         checks = []
         for name, actual, expected in self._checks:
-            value = actual()
-            json_value(value)
+            value = jsonable(actual(), f'expect[{name!r}].actual')
             checks.append({'name': name, 'actual': json.loads(encode(value)), 'expected': expected})
         return checks

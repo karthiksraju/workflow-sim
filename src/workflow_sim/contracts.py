@@ -35,6 +35,28 @@ def digest(value) -> str:
     return hashlib.sha256(encode(value)).hexdigest()
 
 
+def jsonable(value, path='$'):
+    """Adapter-boundary normalisation (PROTOTYPE): tuples become lists; any other
+    non-JSON value raises ValueError naming its JSON path and type."""
+    if value is None or type(value) in (str, bool, int):
+        return value
+    if type(value) is float:
+        if math.isfinite(value):
+            return value
+        raise ValueError(f'non-finite float {value!r} at {path}')
+    if type(value) in (list, tuple):
+        return [jsonable(v, f'{path}[{i}]') for i, v in enumerate(value)]
+    if type(value) is dict:
+        out = {}
+        for k, v in value.items():
+            if type(k) is not str:
+                raise ValueError(f'non-string key {k!r} ({type(k).__name__}) at {path}')
+            out[k] = jsonable(v, f'{path}.{k}')
+        return out
+    raise ValueError(f'non-JSON value of type {type(value).__name__} at {path}: {str(value)[:80]!r}'
+                     ' (convert it: list(), sorted(), .isoformat(), str())')
+
+
 def json_value(value):
     """Reject implicit JSON coercion (tuple, integer keys, NaN, custom objects)."""
     if value is None or type(value) in (str, bool, int):

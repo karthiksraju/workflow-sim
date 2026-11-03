@@ -61,11 +61,51 @@ def adapter_closure(project):
     return {'closure_sha256': digest(files), 'closure_files': files}
 
 
+# Known import-time phone-homes and their offline switches (PROTOTYPE). Applied
+# with setdefault before the adapter imports anything; listed in the evidence.
+OFFLINE_ENV = {
+    'LITELLM_LOCAL_MODEL_COST_MAP': 'True',     # litellm fetches a cost map at import
+    'AWS_EC2_METADATA_DISABLED': 'true',        # botocore IMDS credential/region lookup
+    'HF_HUB_OFFLINE': '1', 'TRANSFORMERS_OFFLINE': '1',
+    'DO_NOT_TRACK': '1', 'POSTHOG_DISABLED': '1', 'SENTRY_DSN': '',
+    'OTEL_SDK_DISABLED': 'true',
+}
+blocked_sites = []
+
+
+def _caller_site():
+    """First frame outside workflow_sim and the socket/subprocess stdlib, plus the
+    first third-party/app frame chain, so the user can see who phoned home."""
+    import traceback
+    frames = [f for f in traceback.extract_stack()[:-3]
+              if '/workflow_sim/' not in f.filename and '/socket.py' not in f.filename
+              and '/subprocess.py' not in f.filename]
+    if not frames:
+        return 'unknown caller'
+    innermost = frames[-1]
+    owners = []
+    for f in frames:
+        parts = Path(f.filename).parts
+        if 'site-packages' in parts:
+            owners.append(parts[parts.index('site-packages') + 1])
+    origin = f'{innermost.filename.rsplit("site-packages/", 1)[-1]}:{innermost.lineno}'
+    return origin + (f' (package {owners[-1]})' if owners else '')
+
+
 def guard(violations):
     def deny(kind):
         def blocked(*args, **kwargs):
             violations.append(kind)
-            raise RuntimeError(f'workflow-sim blocks {kind}; replace the external boundary in your adapter')
+            target = next((f' {str(a)[:80]!r}' for a in args if isinstance(a, (str, tuple))), '')
+            site = _caller_site()
+            blocked_sites.append(f'{kind}{target} from {site}')
+            hint = ''
+            if 'litellm' in site:
+                hint = ' Set LITELLM_LOCAL_MODEL_COST_MAP=True.'
+            elif 'botocore' in site or 'boto3' in site:
+                hint = ' Set AWS_EC2_METADATA_DISABLED=true and fake AWS credentials.'
+            raise RuntimeError(f'workflow-sim blocks {kind}{target} from {site};'
+                               f' replace the external boundary in your adapter.{hint}')
         return blocked
     # Best-effort guards for trusted adapters, deliberately not called a sandbox.
     for name in ('connect', 'connect_ex', 'sendto', 'sendmsg'):
@@ -87,6 +127,8 @@ def execute(request, attempt, project, scratch):
               'evidence': None, 'evidence_sha256': None, 'error': None,
               'provenance': {**provenance(), 'configuration': configuration(request)}}
     violations = []
+    for k, v in OFFLINE_ENV.items():
+        os.environ.setdefault(k, v)
     guard(violations)
     try:
         from .engine import Engine
@@ -115,11 +157,22 @@ def execute(request, attempt, project, scratch):
         # Include violations from setup, execution, assertions, and teardown.
         evidence = {'report': canonical(asdict(report)), 'checks': checks,
                     'ledger': engine.ledger.records(), 'violations': violations,
-                    'unsupported': engine.unsupported}
+                    # Blocked calls the app swallowed still name their caller (PROTOTYPE).
+                    'unsupported': engine.unsupported + [f'blocked {b}' for b in blocked_sites[:5]]}
         result.update(evidence=evidence, evidence_sha256=digest(evidence), outcome=verdict(evidence))
+
+
     except BaseException as exc:
+        error = f'{type(exc).__name__}: {exc}'
+        if isinstance(exc, ModuleNotFoundError):
+            error += ('. The worker drops PYTHON* variables and puts only --project-dir'
+                      f' ({project}) and --path entries on sys.path.')
+            if os.environ.get('WORKFLOW_SIM_CALLER_PYTHONPATH'):
+                error += f" Your PYTHONPATH was {os.environ['WORKFLOW_SIM_CALLER_PYTHONPATH']!r}: pass it with --path."
+        if blocked_sites and blocked_sites[0] not in error:
+            error += f'; blocked calls: {blocked_sites[:3]}'
         result.update(outcome='UNSUPPORTED' if violations or type(exc).__name__ in ('UnsupportedFeature', 'UnsupportedCeleryFeature', 'ClockRangeError') else 'HARNESS_ERROR',
-                      error=f'{type(exc).__name__}: {exc}')
+                      error=error)
     return result
 
 
@@ -127,6 +180,8 @@ def main():
     request_path, output_path, attempt, project, scratch = sys.argv[1:]
     request = json.loads(Path(request_path).read_bytes())
     sys.path.insert(0, project)
+    for extra in reversed([x for x in os.environ.get('WORKFLOW_SIM_PATH', '').split(os.pathsep) if x]):
+        sys.path.insert(1, extra)
     os.chdir(scratch)
     result = execute(request, attempt, project, scratch)
     data = encode(result)

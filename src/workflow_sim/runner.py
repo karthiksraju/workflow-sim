@@ -21,14 +21,15 @@ from .contracts import (SCHEMA_VERSION, MAX_OUTPUT_BYTES, MAX_RESULT_BYTES,
 
 def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
         seed: int = 0, max_steps: int = 100_000, wall_timeout: float = 30,
-        project_dir: str | Path | None = None, start_at: str | None = None) -> dict:
+        project_dir: str | Path | None = None, start_at: str | None = None,
+        path: list | None = None) -> dict:
     """Run one trusted adapter in a fresh process and return a JSON result.
 
     Invalid caller configuration raises ValueError. Execution failures return an
     explicit non-PASS outcome. See docs/contracts.md for coverage and limits.
     start_at is a timezone-aware ISO timestamp; None preserves the 2099 UTC default.
     """
-    if platform.python_implementation() != 'CPython' or sys.version_info[:2] != (3, 12) or sys.platform not in ('linux', 'darwin'):
+    if platform.python_implementation() != 'CPython' or sys.version_info[:2] not in ((3, 12), (3, 13)) or sys.platform not in ('linux', 'darwin'):
         raise RuntimeError('alpha supports CPython 3.12 on Linux and macOS')
     request = {'schema_version': SCHEMA_VERSION, 'adapter': adapter, 'inputs': {} if inputs is None else inputs,
                'duration': duration, 'seed': seed, 'max_steps': max_steps}
@@ -53,6 +54,10 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
         # Ignore caller Python overrides while fixing hash iteration order per seed.
         env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}
         env['PYTHONHASHSEED'] = str(seed % 2**32)
+        if os.environ.get('PYTHONPATH'):
+            env['WORKFLOW_SIM_CALLER_PYTHONPATH'] = os.environ['PYTHONPATH']
+        if path:
+            env['WORKFLOW_SIM_PATH'] = os.pathsep.join(str(Path(x).resolve()) for x in path)
         proc = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True)
         output = bytearray()

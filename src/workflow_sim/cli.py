@@ -26,7 +26,8 @@ def main(argv=None):
     parser = _Parser(allow_abbrev=False, description='Run a trusted workflow adapter in an isolated process')
     parser.add_argument('--version', action='version', version=__version__)
     parser.add_argument('adapter', help='module:function')
-    parser.add_argument('--inputs', type=Path, help='JSON object file')
+    parser.add_argument('--inputs', help='JSON object file, or inline JSON starting with {')
+    parser.add_argument('--path', action='append', default=[], help='extra sys.path entry for the worker (repeatable)')
     parser.add_argument('--duration', type=float, default=60)
     parser.add_argument('--start-at', help='Timezone-aware ISO clock origin (default: 2099-01-01T00:00:00Z)')
     parser.add_argument('--seed', type=int, default=0)
@@ -39,9 +40,10 @@ def main(argv=None):
         args = parser.parse_args(argv)
         if args.output:
             args.output.unlink(missing_ok=True)
-        result = run(args.adapter, inputs=json.loads(args.inputs.read_text()) if args.inputs else {},
+        result = run(args.adapter, inputs=(json.loads(args.inputs) if args.inputs and args.inputs.lstrip().startswith('{')
+                             else json.loads(Path(args.inputs).read_text()) if args.inputs else {}),
                      duration=args.duration, seed=args.seed, max_steps=args.max_steps,
-                     wall_timeout=args.wall_timeout, project_dir=args.project_dir, start_at=args.start_at)
+                     wall_timeout=args.wall_timeout, project_dir=args.project_dir, start_at=args.start_at, path=args.path)
         if args.output:
             args.output.parent.mkdir(parents=True, exist_ok=True)
             temporary = args.output.with_name(args.output.name + '.tmp')
