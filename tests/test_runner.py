@@ -163,7 +163,8 @@ def test_cli_failure_replaces_existing_pass_artifact(tmp_path):
 def test_output_flood_is_bounded_and_next_run_works(tmp_path):
     result = adapter(tmp_path, 'def build(c):\n while True: print("x" * 65536)\n', wall_timeout=5)
     assert result['outcome'] == 'INCOMPLETE'
-    assert result['error'] == 'worker output budget exhausted'
+    assert result['error'].startswith('worker output budget exhausted (')
+    assert 'Last output:' in result['error'] and len(result['error']) < 3000
     assert run('workflow_sim.examples.retry:build', duration=10)['outcome'] == 'PASS'
 
 

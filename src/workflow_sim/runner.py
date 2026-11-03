@@ -123,7 +123,12 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
             proc.stdout.close()
         if failure:
             detail = failure[1]
-            if failure[1].startswith('wall time'):
+            if failure[1].startswith('worker output'):
+                tail = output[-1500:].decode('utf-8', errors='replace')
+                detail += (f' ({MAX_OUTPUT_BYTES // 1024} KB of stdout/stderr): the application or its logging'
+                           ' printed this much. Lower the log level for the run (for example LOG_LEVEL=WARNING, or'
+                           ' logging.disable in the adapter). Last output:\n' + tail)
+            elif failure[1].startswith('wall time'):
                 detail += f' (--wall-timeout {wall_timeout:g}s)'
                 phase = _read(root / 'phase').rstrip()
                 if phase:
