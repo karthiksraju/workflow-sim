@@ -51,6 +51,16 @@ class Context:
         data = jsonable(data, f'record[{event!r}]')
         self.engine.ledger.add('application', event, data=data)
 
+    def declare_boundary(self, name: str, *, host=None, port=None, path=None):
+        """Allow and record a live local service this run deliberately uses (for
+        example a disposable Postgres). The run is then not hermetic: the ledger
+        says which service, and undeclared live sockets are reported UNSUPPORTED."""
+        from . import boundary  # noqa: PLC0415
+        entry = boundary.declare(name, host=host, port=port, path=path)
+        self.engine.ledger.add('boundary', 'declared_boundary',
+                               data={k: entry[k] for k in ('name', 'host', 'port', 'path')})
+        return entry
+
     def _evaluate(self):
         checks = []
         for name, actual, expected in self._checks:

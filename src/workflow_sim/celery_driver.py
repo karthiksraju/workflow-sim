@@ -35,22 +35,38 @@ from __future__ import annotations
 import heapq
 from contextvars import ContextVar
 import random
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Optional
 
-from billiard.einfo import ExceptionInfo
-from amqp import Channel as AMQPChannel
-from celery import Celery
-from celery import states
-from celery.app.task import Task
-from celery.app.trace import build_tracer
-from celery.exceptions import Retry, SoftTimeLimitExceeded
-from celery.result import AsyncResult
-from celery.utils.nodenames import gethostname
-from kombu.serialization import dumps, loads
-from kombu import Producer
-from kombu.transport.virtual.base import Channel as VirtualChannel
+# Celery is optional (extra ``workflow-sim[celery]``). Without it, or with a
+# version outside the modelled range, the virtual broker is not installed and an
+# attempted publication is reported as UNSUPPORTED instead of failing at import.
+SUPPORTED_CELERY = ((5, 6, 3), (5, 7, 0))
+CELERY_PROBLEM = None
+try:
+    import celery as _celery
+    _ver = tuple(int(x) for x in re.findall(r"\d+", _celery.__version__)[:3])
+    if not (SUPPORTED_CELERY[0] <= _ver < SUPPORTED_CELERY[1]):
+        CELERY_PROBLEM = (f"celery {_celery.__version__} is outside the modelled range "
+                          f">=5.6.3,<5.7; tasks are not simulated")
+    from billiard.einfo import ExceptionInfo
+    from amqp import Channel as AMQPChannel
+    from celery import Celery
+    from celery import states
+    from celery.app.task import Task
+    from celery.app.trace import build_tracer
+    from celery.exceptions import Retry, SoftTimeLimitExceeded
+    from celery.result import AsyncResult
+    from celery.utils.nodenames import gethostname
+    from kombu.serialization import dumps, loads
+    from kombu import Producer
+    from kombu.transport.virtual.base import Channel as VirtualChannel
+except ImportError as _exc:  # pragma: no cover - exercised in the no-celery env
+    CELERY_PROBLEM = f"celery is not installed ({_exc}); install workflow-sim[celery] to simulate tasks"
+    ExceptionInfo = AMQPChannel = Celery = Task = AsyncResult = Producer = VirtualChannel = None
+    Retry = SoftTimeLimitExceeded = None
 
 from workflow_sim.clock import SimulatedWorkerCrash, VirtualClock
 
@@ -184,6 +200,17 @@ class VirtualCelery:
         if self._installed:
             return self
         driver = self
+        if CELERY_PROBLEM is not None:
+            self._installed = True
+            if Task is not None:
+                # An unsupported Celery is present: refuse publications explicitly.
+                self._orig_apply_async = Task.apply_async
+                self._orig_signature_from_request = Task.signature_from_request
+
+                def refuse(task_self, *a, **kw):
+                    driver.reject(CELERY_PROBLEM)
+                Task.apply_async = refuse
+            return self
         self._orig_apply_async = Task.apply_async
         self._orig_signature_from_request = Task.signature_from_request
 
@@ -243,8 +270,12 @@ class VirtualCelery:
     def uninstall(self) -> None:
         if not self._installed:
             return
-        Task.apply_async = self._orig_apply_async
-        Task.signature_from_request = self._orig_signature_from_request
+        if Task is None:
+            self._installed = False
+            return
+        if self._orig_apply_async is not None:
+            Task.apply_async = self._orig_apply_async
+            Task.signature_from_request = self._orig_signature_from_request
         for owner, name, original in reversed(self._publication_patches):
             setattr(owner, name, original)
         self._publication_patches.clear()

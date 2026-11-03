@@ -93,9 +93,45 @@ def _caller_site():
     return origin + (f' (package {owners[-1]})' if owners else '')
 
 
+def _honesty(lua, audit, engine):
+    """Things that make a PASS untrustworthy, reported as UNSUPPORTED reasons."""
+    out = [f'blocked {b}' for b in blocked_sites[:5]]
+    finding = lua.finding()
+    if finding:
+        out.append(finding)
+    undeclared, used = audit.findings()
+    for desc in undeclared:
+        out.append(f'live socket outside the Python socket guard: {desc} (a C client such as libpq?).'
+                   ' Model it, or declare it with ctx.declare_boundary(name, host=..., port=...)')
+    for desc in used:
+        engine.ledger.add('boundary', 'declared_boundary_used', data={'socket': desc})
+    return out
+
+
+def _install_dist_shims(scratch):
+    """Package metadata for source trees put on sys.path with --path/--project-dir
+    (no dist-info, so importlib.metadata.version() and entry points fail).
+    WORKFLOW_SIM_DISTS: JSON list of {"name", "version", "entry_points"?}; plus any
+    pyproject.toml / setup.cfg found at the root of a --path entry."""
+    import json as _json
+    from .dists import discover, write_shims
+    specs = _json.loads(os.environ.get('WORKFLOW_SIM_DISTS') or '[]')
+    for extra in [x for x in os.environ.get('WORKFLOW_SIM_PATH', '').split(os.pathsep) if x]:
+        specs += discover(extra)
+    if specs:
+        target = os.path.join(scratch, '_wsim_dists')
+        if write_shims(target, specs):
+            sys.path.append(target)
+
+
 def guard(violations):
-    def deny(kind):
+    from . import boundary
+
+    def deny(kind, original=None):
         def blocked(*args, **kwargs):
+            if original is not None and any(boundary.allows(a) for a in args[:2]):
+                # A boundary the adapter declared with ctx.declare_boundary.
+                return original(*args, **kwargs)
             violations.append(kind)
             target = next((f' {str(a)[:80]!r}' for a in args if isinstance(a, (str, tuple))), '')
             site = _caller_site()
@@ -111,9 +147,9 @@ def guard(violations):
     # Best-effort guards for trusted adapters, deliberately not called a sandbox.
     for name in ('connect', 'connect_ex', 'sendto', 'sendmsg'):
         if hasattr(socket.socket, name):
-            setattr(socket.socket, name, deny('network'))
-    socket.create_connection = deny('network')
-    socket.getaddrinfo = deny('DNS')
+            setattr(socket.socket, name, deny('network', getattr(socket.socket, name)))
+    socket.create_connection = deny('network', socket.create_connection)
+    socket.getaddrinfo = deny('DNS', socket.getaddrinfo)
     subprocess.Popen = deny('subprocess')
     os.system = deny('subprocess')
     for name in ('fork', 'forkpty', 'posix_spawn', 'posix_spawnp'):
@@ -130,7 +166,14 @@ def execute(request, attempt, project, scratch):
     violations = []
     for k, v in OFFLINE_ENV.items():
         os.environ.setdefault(k, v)
+    from . import boundary
+    boundary.patch_find_library()
+    boundary.pin_uuid_node(request['seed'])
+    lua = boundary.LuaWatch()
+    audit = boundary.SocketAudit()
+    _install_dist_shims(scratch)
     guard(violations)
+    audit.start()
     try:
         from .engine import Engine
         from .context import Context
@@ -162,7 +205,7 @@ def execute(request, attempt, project, scratch):
         evidence = {'report': canonical(asdict(report)), 'checks': checks,
                     'ledger': engine.ledger.records(), 'violations': violations,
                     # Blocked calls the app swallowed still name their caller (PROTOTYPE).
-                    'unsupported': engine.unsupported + [f'blocked {b}' for b in blocked_sites[:5]]}
+                    'unsupported': engine.unsupported + _honesty(lua, audit, engine)}
         result.update(evidence=evidence, evidence_sha256=digest(evidence), outcome=verdict(evidence))
 
 

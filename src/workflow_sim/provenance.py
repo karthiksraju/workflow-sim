@@ -11,5 +11,11 @@ def provenance():
     files = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(root.rglob('*.py'))}
     return {'version': __version__, 'library_sha256': digest(files), 'library_files': files,
             'python': platform.python_version(), 'platform': platform.platform(),
-            'dependencies': {name: importlib.metadata.version(name) for name in ('celery', 'kombu', 'billiard', 'time-machine')}}
+            'dependencies': {name: _version(name) for name in ('celery', 'kombu', 'billiard', 'time-machine')}}
 
+
+def _version(name):
+    try:
+        return importlib.metadata.version(name)
+    except importlib.metadata.PackageNotFoundError:
+        return None

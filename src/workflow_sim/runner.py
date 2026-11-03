@@ -51,7 +51,7 @@ def _app_stack(dump: str, limit: int = 15) -> str:
 def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
         seed: int = 0, max_steps: int = 100_000, wall_timeout: float = 30,
         project_dir: str | Path | None = None, start_at: str | None = None,
-        path: list | None = None) -> dict:
+        path: list | None = None, dists: list | None = None) -> dict:
     """Run one trusted adapter in a fresh process and return a JSON result.
 
     Invalid caller configuration raises ValueError. Execution failures return an
@@ -88,6 +88,8 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
             env['WORKFLOW_SIM_CALLER_PYTHONPATH'] = os.environ['PYTHONPATH']
         if path:
             env['WORKFLOW_SIM_PATH'] = os.pathsep.join(str(Path(x).resolve()) for x in path)
+        if dists:
+            env['WORKFLOW_SIM_DISTS'] = json.dumps(dists)
         proc = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True)
         output = bytearray()
