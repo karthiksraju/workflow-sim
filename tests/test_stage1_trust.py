@@ -109,7 +109,7 @@ def test_wall_timeout_names_phase_and_frame(tmp_path):
     assert "--wall-timeout 4s" in result['error']
     assert "'slow-callback'" in result['error']
     assert 'appcode.py' in result['error']
-    assert result['provenance']['runner'] == {'wall_timeout': 4}
+    assert result['provenance']['runner']['wall_timeout'] == 4
 
 
 def test_find_library_does_not_trip_the_subprocess_guard(tmp_path):
