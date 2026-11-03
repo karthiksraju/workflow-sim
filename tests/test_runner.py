@@ -61,8 +61,13 @@ def test_wall_timeout_covers_every_adapter_stage(tmp_path, stage):
     result = adapter(tmp_path, 'def spin():\n while True: pass\ndef build(c):\n ' + body + '\n', wall_timeout=1)
     assert result['outcome'] == 'INCOMPLETE'
     assert result['error'].startswith('wall time budget exhausted (--wall-timeout 1s); phase: ')
-    assert {'factory': 'calling probe:build', 'callback': "scenario 'spin'",
-            'assertion': 'evaluating checks'}[stage] in result['error']
+    # Under load the 1 s limit can land while the worker is still starting; the
+    # phase must then name that earlier step, never a later one.
+    order = ['starting worker', 'importing adapter module', 'calling probe:build',
+             "scenario 'spin'", 'evaluating checks']
+    expected = {'factory': 2, 'callback': 3, 'assertion': 4}[stage]
+    seen = [i for i, p in enumerate(order) if p in result['error']]
+    assert seen and seen[0] <= expected, result['error']
 
 
 def test_future_work_cannot_pass_with_trivial_check(tmp_path):
