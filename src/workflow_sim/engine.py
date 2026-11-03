@@ -657,7 +657,8 @@ class Engine:
             if ((item is not None or self.strict_lifecycle) and self.clock.scheduler.engine is self
                     and not _managed_thread_start.get() and not _owned_pool_submit.get()):
                 reason = (f"direct Thread.start in {item.label if item else 'adapter lifecycle'}: the new thread has no execution "
-                          "ownership; use loop.run_in_executor or asyncio.to_thread")
+                          "ownership; use loop.run_in_executor or asyncio.to_thread"
+                          + _thread_starter(thread_self))
                 self.unsupported.append(reason)
                 self.ledger.add("fault", "unsupported_thread_start", data={"execution": item.id if item else None,
                                                                             "label": item.label if item else "adapter lifecycle"})
@@ -1251,6 +1252,18 @@ class _Submission:
 _SHUTDOWN_LOCKS = all(hasattr(threading, a) for a in ("_shutdown_locks", "_shutdown_locks_lock"))
 _EXIT_JOINS_KNOWN = hasattr(_cf_thread, "_threads_queues") and (
     _SHUTDOWN_LOCKS or sys.version_info[:2] == (3, 13))
+
+
+def _thread_starter(thread) -> str:
+    """Name the code that started an unowned thread (target and caller)."""
+    import traceback  # noqa: PLC0415
+    target = getattr(thread, "_target", None)
+    what = getattr(target, "__qualname__", None) or type(thread).__qualname__
+    module = getattr(target, "__module__", None) or type(thread).__module__
+    frames = [f for f in traceback.extract_stack()[:-3] if "/workflow_sim/" not in f.filename
+              and "/threading.py" not in f.filename]
+    site = f"; started from {frames[-1].filename.rsplit('site-packages/', 1)[-1]}:{frames[-1].lineno}" if frames else ""
+    return f" (thread {thread.name!r}, target {module}.{what}{site})"
 
 
 def _detach_from_exit_joins(thread: threading.Thread, executor: Any) -> None:

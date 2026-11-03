@@ -96,9 +96,12 @@ def postgres_clone(ctx, *, template: str, host='127.0.0.1', port=5432, user='pos
         conn.execute(f'CREATE DATABASE "{name}" TEMPLATE "{template}"')
     settings = _settings(settings_module)
     for alias in aliases:
-        settings.DATABASES[alias] = {**settings.DATABASES.get(alias, {}), 'ENGINE': 'django.db.backends.postgresql',
-                                     'NAME': name, 'HOST': host, 'PORT': int(port), 'USER': user,
-                                     'PASSWORD': password}
+        current = settings.DATABASES.get(alias, {})
+        # Keep a project's own Postgres-family backend (custom engines wrap it).
+        engine = current.get('ENGINE') if 'postgres' in str(current.get('ENGINE', '')) or \
+            str(current.get('ENGINE', '')).endswith(('.postgresql', '.postgis')) else 'django.db.backends.postgresql'
+        settings.DATABASES[alias] = {**current, 'ENGINE': engine, 'NAME': name, 'HOST': host,
+                                     'PORT': int(port), 'USER': user, 'PASSWORD': password}
     django.setup()
 
     def drop():
