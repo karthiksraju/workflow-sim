@@ -19,6 +19,35 @@ from .contracts import (SCHEMA_VERSION, MAX_OUTPUT_BYTES, MAX_RESULT_BYTES,
                         digest, encode, validate_request, validate_result, configuration, normalize_start_at)
 
 
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(errors='replace').strip()
+    except OSError:
+        return ''
+
+
+def _app_stack(dump: str, limit: int = 15) -> str:
+    """Pick the busiest application frames out of a faulthandler dump."""
+    if not dump:
+        return ''
+    noise = ('/workflow_sim/', '/threading.py', '/selectors.py', '/asyncio/', '/concurrent/',
+             '/queue.py', '/celery/', '/kombu/', '<frozen ', '/runpy.py')
+    blocks, cur = [], []
+    for line in dump.splitlines():
+        if line.startswith(('Thread ', 'Current thread ')):
+            if cur:
+                blocks.append(cur)
+            cur = [line]
+        elif line.strip().startswith('File "'):
+            cur.append(line.strip())
+    if cur:
+        blocks.append(cur)
+    best = max(blocks, key=lambda b: sum(1 for x in b[1:] if not any(n in x for n in noise)), default=[])
+    frames = [x for x in best[1:] if not any(n in x for n in noise)]
+    # faulthandler prints innermost first; show outermost → innermost.
+    return '\n'.join(reversed(frames[:limit]))
+
+
 def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
         seed: int = 0, max_steps: int = 100_000, wall_timeout: float = 30,
         project_dir: str | Path | None = None, start_at: str | None = None,
@@ -54,6 +83,7 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
         # Ignore caller Python overrides while fixing hash iteration order per seed.
         env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}
         env['PYTHONHASHSEED'] = str(seed % 2**32)
+        env['WORKFLOW_SIM_STACK_DUMP_AFTER'] = str(max(0.5, wall_timeout * 0.9))
         if os.environ.get('PYTHONPATH'):
             env['WORKFLOW_SIM_CALLER_PYTHONPATH'] = os.environ['PYTHONPATH']
         if path:
@@ -90,7 +120,17 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
             proc.wait()
             proc.stdout.close()
         if failure:
-            base.update(outcome=failure[0], error=failure[1])
+            detail = failure[1]
+            if failure[1].startswith('wall time'):
+                detail += f' (--wall-timeout {wall_timeout:g}s)'
+                phase = _read(root / 'phase')
+                if phase:
+                    detail += f'; phase: {phase}'
+                stacks = _app_stack(_read(root / 'stacks.txt'))
+                if stacks:
+                    detail += '\nStack sample (application frames, innermost last):\n' + stacks
+            base.update(outcome=failure[0], error=detail)
+            base['provenance']['runner'] = {'wall_timeout': wall_timeout}
             return base
         if proc.returncode != 0:
             base['error'] = f'worker exited with code {proc.returncode}: ' + output.decode('utf-8', errors='replace')[-4000:]
@@ -103,6 +143,8 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
             validate_result(result, request, attempt)
             if result['provenance']['library_sha256'] != base['provenance']['library_sha256']:
                 raise ValueError('worker loaded a different library source')
+            # Runner-side settings: not part of the request hash, recorded for readers.
+            result['provenance']['runner'] = {'wall_timeout': wall_timeout}
             return result
         except (OSError, ValueError, TypeError, KeyError) as exc:
             base['error'] = f'invalid worker result: {type(exc).__name__}: {exc}'

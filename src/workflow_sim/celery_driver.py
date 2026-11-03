@@ -93,6 +93,7 @@ class TaskRun:
     started_at: Optional[datetime] = field(compare=False, default=None)
     finished_at: Optional[datetime] = field(compare=False, default=None)
     delivery: str = field(compare=False, default="normal")   # normal | duplicate | redelivered
+    traceback: Optional[str] = field(compare=False, default=None, repr=False)
 
 
 class VirtualCelery:
@@ -413,6 +414,8 @@ class VirtualCelery:
             self._current_run.reset(token)
         retval = ret.retval
         if isinstance(retval, ExceptionInfo):
+            from workflow_sim.diagnostics import trim_text  # noqa: PLC0415
+            run.traceback = trim_text(getattr(retval, "traceback", None))
             retval = retval.exception
             retval = getattr(retval, "exc", retval)
         if isinstance(retval, SimulatedWorkerCrash) or (

@@ -15,6 +15,7 @@ from dataclasses import asdict
 from datetime import datetime, timedelta
 
 from .provenance import provenance
+from . import diagnostics as _diag
 from .contracts import SCHEMA_VERSION, MAX_RESULT_BYTES, DEFAULT_START_AT, digest, encode, validate_request, verdict, configuration, normalize_start_at
 
 
@@ -138,14 +139,17 @@ def execute(request, attempt, project, scratch):
         engine = Engine(start=start, seed=request['seed'], max_steps=request['max_steps'], strict_lifecycle=True)
         with engine:
             module_name, function_name = request['adapter'].split(':')
+            _diag.phase(f'importing adapter module {module_name}')
             module = importlib.import_module(module_name)
             source = Path(module.__file__)
             result['provenance']['adapter'] = {'module': module_name, 'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest()}
             context = Context(engine, request['inputs'], Path(project), Path(scratch))
+            _diag.phase(f'calling {request["adapter"]}(ctx)')
             returned = getattr(module, function_name)(context)
             if returned is not None:
                 raise TypeError('adapter must configure the context and return None')
             report = engine.run_until(start + timedelta(seconds=request['duration']))
+            _diag.phase('evaluating checks')
             checks = context._evaluate()
             # Assertions are adapter code too: incorporate failures or work they
             # create before freezing the evidence (without running it implicitly).
@@ -163,7 +167,11 @@ def execute(request, attempt, project, scratch):
 
 
     except BaseException as exc:
+        from .diagnostics import trim
         error = f'{type(exc).__name__}: {exc}'
+        tb = trim(exc)
+        if tb.count('\n'):
+            error += '\nTraceback (application frames first, trimmed):\n' + tb
         if isinstance(exc, ModuleNotFoundError):
             error += ('. The worker drops PYTHON* variables and puts only --project-dir'
                       f' ({project}) and --path entries on sys.path.')
@@ -178,6 +186,15 @@ def execute(request, attempt, project, scratch):
 
 def main():
     request_path, output_path, attempt, project, scratch = sys.argv[1:]
+    root = os.path.dirname(output_path)
+    _diag.set_phase_file(os.path.join(root, 'phase'))
+    _diag.phase('starting worker')
+    dump_after = os.environ.get('WORKFLOW_SIM_STACK_DUMP_AFTER')
+    if dump_after:
+        import faulthandler
+        # All-thread stack sample shortly before the parent's wall timeout.
+        faulthandler.dump_traceback_later(float(dump_after), exit=False,
+                                          file=open(os.path.join(root, 'stacks.txt'), 'w'))
     request = json.loads(Path(request_path).read_bytes())
     sys.path.insert(0, project)
     for extra in reversed([x for x in os.environ.get('WORKFLOW_SIM_PATH', '').split(os.pathsep) if x]):

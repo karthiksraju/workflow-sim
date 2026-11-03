@@ -49,6 +49,7 @@ from workflow_sim.celery_driver import TaskRun, VirtualCelery
 from workflow_sim.clock import (SimulatedWorkerCrash, VirtualClock, _freeze_forever, critical, current_item, fence,
                                    guard_code)
 from workflow_sim.ledger import Ledger
+from workflow_sim import diagnostics as _diag
 
 try:  # the ledger's causal-parent contextvar (added by the evidence unit)
     from workflow_sim.ledger import current_cause
@@ -876,6 +877,7 @@ class Engine:
 
     def _run_item(self, item: Item) -> WorkItem:
         self.ledger.add(item.kind, item.label, data={"seq": item.seq})
+        _diag.phase(f"running {item.kind} {item.label!r} at virtual {item.at.isoformat()}")
         work = self._start_execution(item.kind, item.label, item.fn)
 
         def _done(f):
@@ -900,6 +902,7 @@ class Engine:
 
     def _run_task(self, run: TaskRun) -> WorkItem:
         self.celery.begin(run)
+        _diag.phase(f"running task {run.name} at virtual {self.clock.now().isoformat()}")
         trap = next((t for t in self._crash_traps if t["predicate"](run)), None)
         if trap is not None:
             self._crash_traps.remove(trap)
@@ -1106,10 +1109,12 @@ class Engine:
                             "kwargs": r.kwargs} for r in self.celery.pending()],
             pending_items=[{"kind": i.kind, "label": i.label, "at": i.at.isoformat()}
                            for i in self.pending_items()],
-            task_failures=[{"name": r.name, "task_id": r.task_id, "state": r.state, "error": r.error}
+            task_failures=[{"name": r.name, "task_id": r.task_id, "state": r.state, "error": r.error,
+                            "traceback": r.traceback}
                            for r in self.celery.executed if r.state not in ("SUCCESS", "RETRY", "REVOKED")],
             callback_failures=[{"kind": w.kind, "label": w.label,
-                                "error": f"{type(w.error).__name__}: {w.error}"}
+                                "error": f"{type(w.error).__name__}: {w.error}",
+                                "traceback": _diag.trim(w.error)}
                                for w in self.executions if w.run is None and w.error is not None
                                and not w.abandoned] + list(self._async_failures),
             crashes=[{"id": w.id, "label": w.label, "abandoned": w.abandoned} for w in self.executions if w.crashed],
