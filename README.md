@@ -85,10 +85,11 @@ uv run workflow-sim doctor my_adapter:build --project-dir . --path src
 `doctor` checks the interpreter, Celery support and fakeredis/lupa, then runs the
 adapter at t=0 in the guarded worker and prints a `FIX:` line for each problem:
 modules missing from the worker's path, blocked import-time calls (with the
-caller), non-JSON check values, package metadata a source tree lacks. Use
-`--path DIR` for extra import roots (the worker ignores `PYTHONPATH`), `--dist
-NAME=VERSION` for an uninstalled tree that reads its own version, and
-`--summary` to print a short result instead of the full JSON.
+caller), non-JSON check values, package metadata a source tree lacks, standard
+library modules removed in 3.12/3.13. `doctor` and normal runs both take `--path
+DIR` for extra import roots (the worker ignores `PYTHONPATH`) and `--dist
+NAME=VERSION` for an uninstalled tree that reads its own version. A normal run
+also takes `--summary` to print a short result instead of the full JSON.
 
 ## Connect a workflow
 

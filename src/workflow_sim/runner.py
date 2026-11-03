@@ -93,6 +93,8 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
         proc = subprocess.Popen(command, cwd=root, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, start_new_session=True)
         output = bytearray()
+        tail = bytearray()
+        dropped = 0
         failure = None
         deadline = time.monotonic() + wall_timeout
         try:
@@ -107,10 +109,17 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
                         chunk = os.read(key.fileobj.fileno(), 65536)
                         if not chunk:
                             selector.unregister(key.fileobj)
-                        output.extend(chunk[:MAX_OUTPUT_BYTES + 1 - len(output)])
-                    if len(output) > MAX_OUTPUT_BYTES:
-                        failure = ('INCOMPLETE', 'worker output budget exhausted')
-                        break
+                        # Bounded memory without losing the run: keep the first
+                        # half of the budget and a rolling tail, count the rest.
+                        room = MAX_OUTPUT_BYTES // 2 - len(output)
+                        if room > 0:
+                            output.extend(chunk[:room])
+                            chunk = chunk[room:]
+                        if chunk:
+                            tail.extend(chunk)
+                            if len(tail) > MAX_OUTPUT_BYTES // 2:
+                                dropped += len(tail) - MAX_OUTPUT_BYTES // 2
+                                del tail[:len(tail) - MAX_OUTPUT_BYTES // 2]
                     if proc.poll() is not None and not selector.get_map():
                         break
         finally:
@@ -123,12 +132,7 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
             proc.stdout.close()
         if failure:
             detail = failure[1]
-            if failure[1].startswith('worker output'):
-                tail = output[-1500:].decode('utf-8', errors='replace')
-                detail += (f' ({MAX_OUTPUT_BYTES // 1024} KB of stdout/stderr): the application or its logging'
-                           ' printed this much. Lower the log level for the run (for example LOG_LEVEL=WARNING, or'
-                           ' logging.disable in the adapter). Last output:\n' + tail)
-            elif failure[1].startswith('wall time'):
+            if failure[1].startswith('wall time'):
                 detail += f' (--wall-timeout {wall_timeout:g}s)'
                 phase = _read(root / 'phase').rstrip()
                 if phase:
@@ -137,10 +141,10 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
                 if stacks:
                     detail += '\nStack sample (application frames, innermost last):\n' + stacks
             base.update(outcome=failure[0], error=detail)
-            base['provenance']['runner'] = {'wall_timeout': wall_timeout}
+            base['provenance']['runner'] = {'wall_timeout': wall_timeout, 'output_dropped_bytes': dropped}
             return base
         if proc.returncode != 0:
-            base['error'] = f'worker exited with code {proc.returncode}: ' + output.decode('utf-8', errors='replace')[-4000:]
+            base['error'] = f'worker exited with code {proc.returncode}: ' + (bytes(output) + bytes(tail)).decode('utf-8', errors='replace')[-4000:]
             return base
         try:
             path = root / 'result.json'
@@ -151,7 +155,7 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
             if result['provenance']['library_sha256'] != base['provenance']['library_sha256']:
                 raise ValueError('worker loaded a different library source')
             # Runner-side settings: not part of the request hash, recorded for readers.
-            result['provenance']['runner'] = {'wall_timeout': wall_timeout}
+            result['provenance']['runner'] = {'wall_timeout': wall_timeout, 'output_dropped_bytes': dropped}
             return result
         except (OSError, ValueError, TypeError, KeyError) as exc:
             base['error'] = f'invalid worker result: {type(exc).__name__}: {exc}'

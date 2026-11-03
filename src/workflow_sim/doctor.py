@@ -21,6 +21,17 @@ def _advice(result: dict) -> list[str]:
     err = result.get('error') or ''
     ev = result.get('evidence') or {}
     m = re.search(r"No module named '([^']+)'", err)
+    removed = {'distutils': '3.12', 'imp': '3.12', 'asynchat': '3.12', 'asyncore': '3.12', 'smtpd': '3.12',
+               'cgi': '3.13', 'cgitb': '3.13', 'crypt': '3.13', 'telnetlib': '3.13', 'pipes': '3.13',
+               'nntplib': '3.13', 'imghdr': '3.13', 'sndhdr': '3.13', 'uu': '3.13', 'xdrlib': '3.13',
+               'aifc': '3.13', 'audioop': '3.13', 'chunk': '3.13', 'mailcap': '3.13', 'msilib': '3.13',
+               'nis': '3.13', 'ossaudiodev': '3.13', 'spwd': '3.13', 'sunau': '3.13'}
+    if m and m.group(1).split('.')[0] in removed:
+        mod = m.group(1).split('.')[0]
+        out.append(f"'{mod}' was removed from the standard library in Python {removed[mod]}: the app (or a pinned "
+                   f"dependency) predates it. Upgrade that dependency, install a backport (for example "
+                   f"setuptools for distutils), or use Python 3.12 if only 3.13 removed it")
+        m = None
     if m:
         mod = m.group(1)
         if importlib.util.find_spec(mod.split('.')[0]) is not None:
