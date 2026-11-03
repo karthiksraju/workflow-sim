@@ -41,7 +41,9 @@ def test_tuples_become_lists_and_other_values_name_their_path(tmp_path):
             ctx.expect("seen", lambda: seen, {"a": ["x"]})
     ''', name='probe2')
     assert bad['outcome'] == 'HARNESS_ERROR'
-    assert "expect['seen'].actual.a" in bad['error'] and 'set' in bad['error']
+    # The evidence survives; the failure names the JSON path and type.
+    failure = next(f for f in bad['evidence']['report']['callback_failures'] if f['kind'] == 'check')
+    assert "expect['seen'].actual.a" in failure['error'] and 'set' in failure['error']
 
 
 def test_path_option_and_dropped_pythonpath_hint(tmp_path):
@@ -236,3 +238,55 @@ def test_doctor_reports_fix_and_exit_code(tmp_path):
                          capture_output=True, text=True)
     assert out.returncode == 1
     assert 'FIX:' in out.stdout and 'not_here_mod' in out.stdout
+
+
+def test_a_raising_check_keeps_the_other_evidence(tmp_path):
+    """saleor agent: one KeyError inside an expect wiped every check and the ledger."""
+    result = adapter(tmp_path, '''
+        def build(ctx):
+            ctx.at(1, "noop", lambda: ctx.record("step", n=1))
+            ctx.expect("fine", lambda: 1, 1)
+            ctx.expect("broken", lambda: {}["order_pk"], 1)
+    ''')
+    assert result['outcome'] == 'HARNESS_ERROR'
+    ev = result['evidence']
+    assert [c['name'] for c in ev['checks']] == ['fine', 'broken']
+    assert ev['checks'][1]['actual'] == {'check_raised': "KeyError: 'order_pk'"}
+    assert any(f['kind'] == 'check' and 'order_pk' in f['traceback'] for f in ev['report']['callback_failures'])
+    assert any(e['event_id'] == 'step' for e in ev['ledger'])
+
+
+def test_path_trees_are_in_the_closure_hash(tmp_path):
+    """saleor agent: hashes covered only the harness, so buggy and fixed runs looked alike."""
+    hashes = []
+    project = tmp_path / 'project'
+    project.mkdir()
+    for value in (1, 2):
+        tree = tmp_path / f'tree{value}'
+        tree.mkdir()
+        (tree / 'appmod.py').write_text(f'VALUE = {value}\n')
+        result = adapter(project, '''
+            import appmod
+            def build(ctx):
+                ctx.at(1, "noop", lambda: None)
+                ctx.expect("v", lambda: appmod.VALUE > 0, True)
+        ''', path=[tree])
+        files = result['provenance']['adapter']['closure_files']
+        assert 'path[0]/appmod.py' in files
+        hashes.append(result['provenance']['adapter']['closure_sha256'])
+    assert hashes[0] != hashes[1]
+
+
+def test_cleanup_runs_when_setup_fails_and_record_accepts_event_key(tmp_path):
+    """saleor agent: clone databases leaked when a run failed; record(event=...) raised."""
+    marker = tmp_path / 'cleaned'
+    result = adapter(tmp_path, f'''
+        from pathlib import Path
+        def build(ctx):
+            ctx.cleanup(lambda: Path({str(marker)!r}).write_text("x"))
+            ctx.record("webhook", event="order_updated")
+            raise RuntimeError("setup broke")
+    ''')
+    assert result['outcome'] == 'HARNESS_ERROR'
+    assert 'setup broke' in result['error']
+    assert marker.exists()

@@ -107,7 +107,9 @@ def postgres_clone(ctx, *, template: str, host='127.0.0.1', port=5432, user='pos
         with psycopg.connect(**dsn) as conn:
             conn.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
     ctx.cleanup(drop)
-    ctx.record('postgres_clone', database=name, template=template)
+    # The clone's name carries the pid; keep it out of the evidence so repeat
+    # runs hash alike.
+    ctx.record('postgres_clone', template=template)
     return name
 
 

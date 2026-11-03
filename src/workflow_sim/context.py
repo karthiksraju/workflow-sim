@@ -45,7 +45,7 @@ class Context:
         expected = jsonable(expected, f'expect[{name!r}].expected')
         self._checks.append((name, actual, json.loads(encode(expected))))
 
-    def record(self, event: str, **data):
+    def record(self, event: str, /, **data):
         """Add a causally attributed event; only JSON data is accepted."""
         if not isinstance(event, str) or not event:
             raise ValueError('event must be a nonempty string')
@@ -79,7 +79,17 @@ class Context:
 
     def _evaluate(self):
         checks = []
+        from . import diagnostics  # noqa: PLC0415
         for name, actual, expected in self._checks:
-            value = jsonable(actual(), f'expect[{name!r}].actual')
+            try:
+                value = jsonable(actual(), f'expect[{name!r}].actual')
+            except Exception as exc:  # noqa: BLE001
+                # A check that raises keeps the rest of the evidence: the run is
+                # HARNESS_ERROR (a check is adapter code) with every other check,
+                # the ledger and this traceback.
+                self.engine._async_failures.append({
+                    'kind': 'check', 'label': name, 'error': f'{type(exc).__name__}: {exc}',
+                    'traceback': diagnostics.trim(exc)})
+                value = {'check_raised': f'{type(exc).__name__}: {exc}'}
             checks.append({'name': name, 'actual': json.loads(encode(value)), 'expected': expected})
         return checks

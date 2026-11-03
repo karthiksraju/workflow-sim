@@ -35,7 +35,11 @@ def adapter_closure(project):
     Dynamic imports with no __file__ and sources outside project_dir stay
     invisible."""
     import sysconfig
-    root = Path(project).resolve()
+    # --path roots count too: a before/after comparison must hash the app tree
+    # under test, not only the adapter. Their files are keyed path[i]/<rel>.
+    roots = [(None, Path(project).resolve())] + [
+        (f'path[{i}]', Path(x).resolve()) for i, x in
+        enumerate(x for x in os.environ.get('WORKFLOW_SIM_PATH', '').split(os.pathsep) if x)]
     ignored_dirs = {'site-packages', 'dist-packages', '.venv'}
     stdlib_roots = {Path(sysconfig.get_path(kind)).resolve()
                     for kind in ('stdlib', 'platstdlib')
@@ -52,13 +56,16 @@ def adapter_closure(project):
         if any(resolved == stdlib_root or stdlib_root in resolved.parents
                for stdlib_root in stdlib_roots):
             continue
-        try:
-            rel = resolved.relative_to(root)
-        except ValueError:
-            continue
-        if ignored_dirs & set(rel.parts):
-            continue
-        files[rel.as_posix()] = hashlib.sha256(resolved.read_bytes()).hexdigest()
+        for label, root in roots:
+            try:
+                rel = resolved.relative_to(root)
+            except ValueError:
+                continue
+            if ignored_dirs & set(rel.parts):
+                break
+            key = rel.as_posix() if label is None else f'{label}/{rel.as_posix()}'
+            files[key] = hashlib.sha256(resolved.read_bytes()).hexdigest()
+            break
     return {'closure_sha256': digest(files), 'closure_files': files}
 
 
@@ -198,6 +205,7 @@ def execute(request, attempt, project, scratch):
             _diag.phase('running cleanups')
             for problem in context._run_cleanups():
                 engine.ledger.add('harness', 'cleanup_failed', level='warning', data={'error': problem})
+            context = None  # cleanups done
             # Assertions are adapter code too: incorporate failures or work they
             # create before freezing the evidence (without running it implicitly).
             report = engine._report(report.stop_reason, report.started_at,
@@ -214,6 +222,11 @@ def execute(request, attempt, project, scratch):
 
 
     except BaseException as exc:
+        # Setup or the run raised: still release what the adapter acquired
+        # (for example a cloned database), outside the evidence.
+        pending = locals().get('context')
+        if pending is not None:
+            pending._run_cleanups()
         from .diagnostics import trim
         error = f'{type(exc).__name__}: {exc}'
         tb = trim(exc)
