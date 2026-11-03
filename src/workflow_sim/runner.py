@@ -125,7 +125,7 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
             detail = failure[1]
             if failure[1].startswith('wall time'):
                 detail += f' (--wall-timeout {wall_timeout:g}s)'
-                phase = _read(root / 'phase')
+                phase = _read(root / 'phase').rstrip()
                 if phase:
                     detail += f'; phase: {phase}'
                 stacks = _app_stack(_read(root / 'stacks.txt'))

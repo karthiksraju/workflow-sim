@@ -8,6 +8,7 @@ it had to kill the worker at the wall timeout.
 from __future__ import annotations
 
 import os
+import time
 import traceback
 from typing import Optional
 
@@ -56,24 +57,36 @@ def _short(path: str) -> str:
     return path
 
 
+_phase_fd: Optional[int] = None
+_last_hook = 0.0
+
+
 def set_phase_file(path: str) -> None:
-    global _phase_path
+    global _phase_path, _phase_fd
     _phase_path = path
+    try:
+        _phase_fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    except OSError:
+        _phase_fd = None
 
 
 def phase(text: str) -> None:
-    """Record the current phase (best effort, never raises)."""
-    for fn in _hooks:
-        try:
-            fn()
-        except Exception:  # noqa: BLE001 - a sampler must never break a run
-            pass
-    if _phase_path is None:
+    """Record the current phase (best effort, never raises). One in-place write;
+    samplers run at most every 50 ms of real time."""
+    global _last_hook
+    if _hooks:
+        now = time.monotonic()
+        if now - _last_hook >= 0.05:
+            _last_hook = now
+            for fn in _hooks:
+                try:
+                    fn()
+                except Exception:  # noqa: BLE001 - a sampler must never break a run
+                    pass
+    if _phase_fd is None:
         return
     try:
-        tmp = _phase_path + '.tmp'
-        with open(tmp, 'w') as f:
-            f.write(text[:500])
-        os.replace(tmp, _phase_path)
+        data = text[:500].encode('utf-8', 'replace')
+        os.pwrite(_phase_fd, data.ljust(512), 0)
     except OSError:
         pass

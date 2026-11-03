@@ -110,7 +110,8 @@ def _peer_table() -> dict[str, str]:
 
 class SocketAudit:
     def __init__(self, interval: float = 0.2):
-        self.enabled = sys.platform.startswith('linux') and os.path.isdir('/proc/self/fd')
+        self.enabled = (sys.platform.startswith('linux') and os.path.isdir('/proc/self/fd')
+                        and os.environ.get('WORKFLOW_SIM_SOCKET_AUDIT', '1') != '0')
         self.baseline = _socket_inodes() if self.enabled else set()
         self.seen: dict[str, str] = {}
         self.interval = interval
