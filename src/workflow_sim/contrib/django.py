@@ -1,8 +1,10 @@
 """Fresh Django databases per run (Stage 1).
 
-``sqlite_database(ctx)``: migrate once into a template keyed by the hash of
-every installed app's migration files, then give each run its own copy. Later
-runs skip migrations entirely. Use for apps that run on SQLite.
+``sqlite_database(ctx)``: each run gets its own copy of a migrated template,
+keyed by the hash of every installed app's migration files. Build the template
+once outside the sim (``python -m workflow_sim.contrib.django build-template
+--settings mod``). SQLite serializes writers, so it cannot show races between
+concurrent requests or tasks; use ``postgres_clone`` for those.
 
 ``postgres_clone(ctx, template=..., host=..., port=...)``: for Postgres-only
 apps. Declares the server as a boundary (the run is not hermetic, and the
@@ -38,7 +40,11 @@ def _migrations_hash() -> str:
     return h.hexdigest()[:20]
 
 
-def sqlite_database(ctx, *, settings_module=None, aliases=('default',), cache_dir=None) -> str:
+def sqlite_database(ctx, *, settings_module=None, aliases=('default',), cache_dir=None,
+                    migrate_in_run=False) -> str:
+    """SQLite serializes writers: it cannot show races between concurrent
+    requests or tasks (a racing scenario may PASS on buggy code). Use
+    postgres_clone for those."""
     import django  # noqa: PLC0415
     settings = _settings(settings_module)
     db = Path(ctx.scratch_dir) / 'db.sqlite3'
@@ -54,18 +60,27 @@ def sqlite_database(ctx, *, settings_module=None, aliases=('default',), cache_di
     template = cache / f"{settings.SETTINGS_MODULE.replace('.', '_')}-{_migrations_hash()}.sqlite3"
     from django.db import connections  # noqa: PLC0415
     if not template.exists():
-        from django.core.management import call_command  # noqa: PLC0415
-        call_command('migrate', interactive=False, verbosity=0, run_syncdb=True)
-        connections.close_all()
-        tmp = template.with_suffix('.tmp')
-        shutil.copyfile(db, tmp)
-        os.replace(tmp, template)
-        # Not recorded in the ledger: a first run must hash like later ones.
-    else:
-        connections.close_all()
-        shutil.copyfile(template, db)
-        pass
+        if not migrate_in_run:
+            raise RuntimeError(
+                f'no migrated template {template.name} in {cache}. Build it once outside the sim '
+                f'(migrations can take minutes and would count against --wall-timeout):\n'
+                f'  python -m workflow_sim.contrib.django build-template --settings {settings.SETTINGS_MODULE}'
+                f' --cache-dir {cache} [--path DIR]\n'
+                'or pass migrate_in_run=True.')
+        _migrate_into(template, db)
+    connections.close_all()
+    shutil.copyfile(template, db)
     return str(db)
+
+
+def _migrate_into(template: Path, db: Path) -> None:
+    from django.core.management import call_command  # noqa: PLC0415
+    from django.db import connections  # noqa: PLC0415
+    call_command('migrate', interactive=False, verbosity=0, run_syncdb=True)
+    connections.close_all()
+    tmp = template.with_suffix('.tmp')
+    shutil.copyfile(db, tmp)
+    os.replace(tmp, template)
 
 
 def postgres_clone(ctx, *, template: str, host='127.0.0.1', port=5432, user='postgres',
@@ -94,3 +109,37 @@ def postgres_clone(ctx, *, template: str, host='127.0.0.1', port=5432, user='pos
     ctx.cleanup(drop)
     ctx.record('postgres_clone', database=name, template=template)
     return name
+
+
+def _cli(argv=None) -> int:
+    """python -m workflow_sim.contrib.django build-template --settings mod [--cache-dir D] [--path P]"""
+    import argparse  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+    ap = argparse.ArgumentParser(prog='python -m workflow_sim.contrib.django')
+    ap.add_argument('command', choices=['build-template'])
+    ap.add_argument('--settings', required=True)
+    ap.add_argument('--cache-dir')
+    ap.add_argument('--path', action='append', default=[])
+    a = ap.parse_args(argv)
+    for extra in reversed(a.path):
+        sys.path.insert(0, extra)
+    sys.path.insert(0, os.getcwd())
+
+    class _Ctx:
+        scratch_dir = tempfile.mkdtemp(prefix='wsim-django-')
+    import django  # noqa: PLC0415
+    settings = _settings(a.settings)
+    db = Path(_Ctx.scratch_dir) / 'db.sqlite3'
+    settings.DATABASES['default'] = {'ENGINE': 'django.db.backends.sqlite3', 'NAME': str(db), 'TEST': {'NAME': str(db)}}
+    django.setup()
+    cache = Path(a.cache_dir or Path.home() / '.cache' / 'workflow-sim' / 'django')
+    cache.mkdir(parents=True, exist_ok=True)
+    template = cache / f"{settings.SETTINGS_MODULE.replace('.', '_')}-{_migrations_hash()}.sqlite3"
+    _migrate_into(template, db)
+    print(template)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(_cli())

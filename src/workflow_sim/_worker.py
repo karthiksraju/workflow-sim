@@ -235,6 +235,7 @@ def main():
     request_path, output_path, attempt, project, scratch = sys.argv[1:]
     root = os.path.dirname(output_path)
     _diag.set_phase_file(os.path.join(root, 'phase'))
+    _diag.set_roots([project] + [x for x in os.environ.get('WORKFLOW_SIM_PATH', '').split(os.pathsep) if x])
     _diag.phase('starting worker')
     dump_after = os.environ.get('WORKFLOW_SIM_STACK_DUMP_AFTER')
     if dump_after:

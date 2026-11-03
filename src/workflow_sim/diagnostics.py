@@ -24,10 +24,28 @@ def on_phase(fn) -> None:
     _hooks.append(fn)
 
 
+_roots: list = []
+
+
+def set_roots(paths) -> None:
+    """Project and --path roots: frames under them are shown first."""
+    _roots[:] = [os.path.realpath(p) for p in paths if p]
+
+
+def _pick(frames, limit):
+    useful = [f for f in frames if not any(n in f.filename for n in _NOISE)]
+    pool = useful or frames
+    mine = [f for f in pool if any(os.path.realpath(f.filename).startswith(r) for r in _roots)]
+    if not mine:
+        return pool[-limit:]
+    # The adapter/app frames, plus the innermost frames where the error happened.
+    keep = set(map(id, mine[-(limit - 4):])) | set(map(id, pool[-4:]))
+    return [f for f in pool if id(f) in keep]
+
+
 def trim(exc: BaseException, limit: int = 12) -> str:
     frames = traceback.extract_tb(exc.__traceback__)
-    useful = [f for f in frames if not any(n in f.filename for n in _NOISE)]
-    shown = (useful or frames)[-limit:]
+    shown = _pick(frames, limit)
     lines = [f'{_short(f.filename)}:{f.lineno} in {f.name}: {(f.line or "").strip()}' for f in shown]
     lines.append(f'{type(exc).__name__}: {exc}')
     return '\n'.join(lines)

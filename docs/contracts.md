@@ -76,8 +76,10 @@ stack sample. `provenance.runner.wall_timeout` records the limit used.
 - `cleanup(fn)` runs after the checks are evaluated; failures are logged, not
   verdict-changing.
 - `workflow_sim.contrib.django`: `sqlite_database(ctx, settings_module=...)`
-  migrates once into a cached template keyed by the migration files' hash and
-  copies it per run; `postgres_clone(ctx, template=..., host=, port=)` creates a
+  copies a migrated template (keyed by the migration files' hash) per run;
+  build it once outside the sim with `python -m workflow_sim.contrib.django
+  build-template --settings mod`. SQLite serializes writers and cannot show
+  races between concurrent requests or tasks; `postgres_clone(ctx, template=..., host=, port=)` creates a
   fresh database from a migrated template per run through a declared boundary
   and drops it afterwards.
 - `inputs`, `project_dir`, `scratch_dir` provide scenario inputs and paths.
