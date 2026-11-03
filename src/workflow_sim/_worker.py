@@ -194,6 +194,9 @@ def execute(request, attempt, project, scratch):
             report = engine.run_until(start + timedelta(seconds=request['duration']))
             _diag.phase('evaluating checks')
             checks = context._evaluate()
+            _diag.phase('running cleanups')
+            for problem in context._run_cleanups():
+                engine.ledger.add('harness', 'cleanup_failed', level='warning', data={'error': problem})
             # Assertions are adapter code too: incorporate failures or work they
             # create before freezing the evidence (without running it implicitly).
             report = engine._report(report.stop_reason, report.started_at,

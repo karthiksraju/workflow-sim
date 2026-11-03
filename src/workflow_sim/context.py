@@ -18,6 +18,7 @@ class Context:
         self.scratch_dir = scratch_dir
         self._checks = []
         self._labels = set()
+        self._cleanups = []
 
     def at(self, seconds: float, label: str, callback):
         """Schedule a sync or async callback at seconds since the scenario start."""
@@ -50,6 +51,21 @@ class Context:
             raise ValueError('event must be a nonempty string')
         data = jsonable(data, f'record[{event!r}]')
         self.engine.ledger.add('application', event, data=data)
+
+    def cleanup(self, fn):
+        """Run ``fn()`` after checks are evaluated (outside the evidence)."""
+        if not callable(fn):
+            raise ValueError('cleanup needs a callable')
+        self._cleanups.append(fn)
+
+    def _run_cleanups(self):
+        errors = []
+        for fn in reversed(self._cleanups):
+            try:
+                fn()
+            except Exception as exc:  # noqa: BLE001 - reported, never changes the verdict
+                errors.append(f'{type(exc).__name__}: {exc}')
+        return errors
 
     def declare_boundary(self, name: str, *, host=None, port=None, path=None):
         """Allow and record a live local service this run deliberately uses (for

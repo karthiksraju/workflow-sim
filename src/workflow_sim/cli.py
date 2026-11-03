@@ -42,6 +42,11 @@ def summarize(result) -> str:
 
 
 def main(argv=None):
+    import sys
+    args_list = sys.argv[1:] if argv is None else list(argv)
+    if args_list[:1] == ['doctor']:
+        from .doctor import main as doctor_main
+        return doctor_main(args_list[1:])
     parser = _Parser(allow_abbrev=False, description='Run a trusted workflow adapter in an isolated process')
     parser.add_argument('--version', action='version', version=__version__)
     parser.add_argument('adapter', help='module:function')

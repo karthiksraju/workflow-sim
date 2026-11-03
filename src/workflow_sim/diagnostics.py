@@ -12,7 +12,8 @@ import traceback
 from typing import Optional
 
 _NOISE = ('/workflow_sim/', '/celery/', '/kombu/', '/billiard/', '/asyncio/',
-          '/concurrent/futures/', '/threading.py', '/contextvars', '/time_machine')
+          '/concurrent/futures/', '/threading.py', '/contextvars', '/time_machine',
+          '<frozen importlib', '/importlib/__init__.py')
 _phase_path: Optional[str] = None
 
 
