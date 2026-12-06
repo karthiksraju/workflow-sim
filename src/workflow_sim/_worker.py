@@ -11,6 +11,7 @@ import platform
 import socket
 import subprocess
 import sys
+import time
 from dataclasses import asdict
 from datetime import datetime, timedelta
 
@@ -159,7 +160,8 @@ def guard(violations):
     socket.getaddrinfo = deny('DNS', socket.getaddrinfo)
     subprocess.Popen = deny('subprocess')
     os.system = deny('subprocess')
-    for name in ('fork', 'forkpty', 'posix_spawn', 'posix_spawnp'):
+    for name in ('fork', 'forkpty', 'posix_spawn', 'posix_spawnp', 'popen',
+                 'execl', 'execle', 'execlp', 'execlpe', 'execv', 'execve', 'execvp', 'execvpe'):
         if hasattr(os, name):
             setattr(os, name, deny('subprocess'))
 
@@ -183,25 +185,35 @@ def execute(request, attempt, project, scratch):
     audit.start()
     _diag.on_phase(audit.sample)
     try:
+        from .clock import adapter_phase
         from .engine import Engine
         from .context import Context
         from .ledger import canonical
         start = datetime.fromisoformat(normalize_start_at(request.get('start_at', DEFAULT_START_AT)))
-        engine = Engine(start=start, seed=request['seed'], max_steps=request['max_steps'], strict_lifecycle=True)
+        engine = Engine(start=start, seed=request['seed'], max_steps=request['max_steps'],
+                        strict_lifecycle=True, schedule=request.get('schedule', 'fifo'))
         with engine:
             module_name, function_name = request['adapter'].split(':')
-            _diag.phase(f'importing adapter module {module_name}')
-            module = importlib.import_module(module_name)
-            source = Path(module.__file__)
-            result['provenance']['adapter'] = {'module': module_name, 'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest()}
-            context = Context(engine, request['inputs'], Path(project), Path(scratch))
-            _diag.phase(f'calling {request["adapter"]}(ctx)')
-            returned = getattr(module, function_name)(context)
-            if returned is not None:
-                raise TypeError('adapter must configure the context and return None')
+            token = adapter_phase.set(True)
+            try:
+                _diag.phase(f'importing adapter module {module_name}')
+                module = importlib.import_module(module_name)
+                source = Path(module.__file__)
+                result['provenance']['adapter'] = {'module': module_name, 'source_sha256': hashlib.sha256(source.read_bytes()).hexdigest()}
+                context = Context(engine, request['inputs'], Path(project), Path(scratch))
+                _diag.phase(f'calling {request["adapter"]}(ctx)')
+                returned = getattr(module, function_name)(context)
+                if returned is not None:
+                    raise TypeError('adapter must configure the context and return None')
+            finally:
+                adapter_phase.reset(token)
             report = engine.run_until(start + timedelta(seconds=request['duration']))
-            _diag.phase('evaluating checks')
-            checks = context._evaluate()
+            token = adapter_phase.set(True)
+            try:
+                _diag.phase('evaluating checks')
+                checks = context._evaluate()
+            finally:
+                adapter_phase.reset(token)
             _diag.phase('running cleanups')
             for problem in context._run_cleanups():
                 engine.ledger.add('harness', 'cleanup_failed', level='warning', data={'error': problem})
@@ -245,6 +257,8 @@ def execute(request, attempt, project, scratch):
 
 
 def main():
+    if hasattr(time, 'tzset'):
+        time.tzset()
     request_path, output_path, attempt, project, scratch = sys.argv[1:]
     root = os.path.dirname(output_path)
     _diag.set_phase_file(os.path.join(root, 'phase'))

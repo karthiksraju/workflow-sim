@@ -32,6 +32,7 @@ Explicitly unsupported (raises :class:`UnsupportedCeleryFeature` at enqueue):
 """
 from __future__ import annotations
 
+import copy
 import heapq
 from contextvars import ContextVar
 import random
@@ -110,6 +111,69 @@ class TaskRun:
     finished_at: Optional[datetime] = field(compare=False, default=None)
     delivery: str = field(compare=False, default="normal")   # normal | duplicate | redelivered
     traceback: Optional[str] = field(compare=False, default=None, repr=False)
+    headers: Optional[dict] = field(compare=False, default=None)
+    root_id: Optional[str] = field(compare=False, default=None)
+    parent_id: Optional[str] = field(compare=False, default=None)
+    serializer: Optional[str] = field(compare=False, default=None)
+
+
+if AsyncResult is not None:
+    class _VirtualAsyncResult(AsyncResult):
+        """AsyncResult backed by VirtualCelery's in-memory run table instead of a live backend."""
+
+        def __init__(self, task_id: str, *, app=None, driver: "VirtualCelery"):
+            super().__init__(task_id, app=app)
+            self._driver = driver
+
+        @property
+        def state(self) -> str:
+            run = self._driver.runs_by_id.get(self.id)
+            if run is None:
+                return states.REVOKED if self.id in self._driver.revoked else states.PENDING
+            if self.id in self._driver.revoked and run.state in (None, states.REVOKED):
+                return states.REVOKED
+            if run.state is not None:
+                if run.state == "CRASHED":
+                    return states.FAILURE
+                if run.state == "DROPPED":
+                    return states.PENDING
+                return run.state
+            if self.id in self._driver.running:
+                return states.STARTED
+            return states.PENDING
+
+        status = state
+
+        @property
+        def result(self) -> Any:
+            run = self._driver.runs_by_id.get(self.id)
+            if run is not None and self.state in states.READY_STATES:
+                return run.result
+            return None
+
+        def ready(self) -> bool:
+            return self.state in states.READY_STATES
+
+        def successful(self) -> bool:
+            return self.state == states.SUCCESS
+
+        def failed(self) -> bool:
+            return self.state == states.FAILURE
+
+        def revoke(self, *args, **kwargs) -> None:
+            self._driver.revoke(self.id)
+
+        def get(self, timeout=None, propagate=True, *args, **kwargs) -> Any:
+            if not self.ready():
+                self._driver.reject(
+                    f"blocking AsyncResult.get() on pending task {self.id!r} is not modelled")
+            run = self._driver.runs_by_id.get(self.id)
+            if self.state == states.FAILURE and propagate:
+                err = run.result if run is not None else None
+                if isinstance(err, BaseException):
+                    raise err
+                raise RuntimeError((run.error if run is not None else None) or "task failed")
+            return self.result
 
 
 class VirtualCelery:
@@ -124,6 +188,7 @@ class VirtualCelery:
         self.enqueued: list[TaskRun] = []
         self.executed: list[TaskRun] = []
         self.running: dict[str, TaskRun] = {}
+        self.runs_by_id: dict[str, TaskRun] = {}
         self.revoked: set[str] = set()
         self.task_filter = task_filter
         self._orig_apply_async = None
@@ -153,7 +218,8 @@ class VirtualCelery:
     def push(self, task, args=(), kwargs=None, *, countdown=None, eta=None, queue=None,
              task_id=None, name=None, retries=0, expires=None, priority=None, link=None,
              link_error=None, chain=None, soft_time_limit=None, time_limit=None, redeliver=False,
-             delivery="normal", **options) -> TaskRun:
+             delivery="normal", headers=None, serializer=None, root_id=None, parent_id=None,
+             **options) -> TaskRun:
         unsupported = sorted(k for k in options if k in _UNSUPPORTED_OPTIONS and options[k] is not None)
         if unsupported:
             self.reject(
@@ -171,22 +237,34 @@ class VirtualCelery:
             expires = expires.replace(tzinfo=timezone.utc)
         # Serialise exactly like a producer would: the worker only ever sees the
         # decoded payload. Unserialisable arguments fail here, at enqueue.
-        serializer = self._serializer(task) if task is not None else "json"
+        effective_serializer = serializer or (self._serializer(task) if task is not None else "json")
         content_type, encoding, body = dumps([list(args or ()), dict(kwargs or {})],
-                                             serializer=serializer)
+                                             serializer=effective_serializer)
         decoded_args, decoded_kwargs = loads(body, content_type, encoding)
+        decoded_headers = None
+        if headers is not None:
+            h_ct, h_enc, h_body = dumps(headers, serializer=effective_serializer)
+            decoded_headers = loads(h_body, h_ct, h_enc)
+        current = self._current_run.get()
+        tid = task_id or self._next_id()
+        if current is not None:
+            parent_id = parent_id or current.task_id
+            root_id = root_id or current.root_id or current.task_id
+        root_id = root_id or tid
         self._seq += 1
         run = TaskRun(due_at=due, neg_priority=-int(priority or 0), seq=self._seq,
                       name=name or getattr(task, "name", str(task)), task=task,
                       message=(content_type, encoding, body),
                       args=tuple(decoded_args), kwargs=decoded_kwargs, queue=queue,
-                      task_id=task_id or self._next_id(), enqueued_at=now, countdown=countdown,
+                      task_id=tid, enqueued_at=now, countdown=countdown,
                       expires=expires, retries=int(retries or 0), priority=int(priority or 0),
                       links=_maybe_list(link), error_links=_maybe_list(link_error),
                       chain=list(chain or ()),
                       soft_time_limit=soft_time_limit or getattr(task, "soft_time_limit", None),
                       time_limit=time_limit or getattr(task, "time_limit", None),
-                      redeliver=redeliver, delivery=delivery)
+                      redeliver=redeliver, delivery=delivery, headers=decoded_headers,
+                      root_id=root_id, parent_id=parent_id, serializer=effective_serializer)
+        self.runs_by_id[run.task_id] = run
         if self.task_filter is not None and not self.task_filter(run):
             run.state = "DROPPED"
             self.enqueued.append(run)
@@ -221,15 +299,16 @@ class VirtualCelery:
             if producer is not None:
                 driver.reject("custom producers are not modelled")
             known = {k: options.pop(k) for k in ("countdown", "eta", "queue", "expires", "priority",
-                                                  "soft_time_limit", "time_limit", "retries", "chain")
+                                                  "soft_time_limit", "time_limit", "retries", "chain",
+                                                  "headers", "serializer", "root_id", "parent_id")
                      if k in options}
-            for ignorable in ("headers", "serializer", "compression", "routing_key", "exchange",
+            for ignorable in ("compression", "routing_key", "exchange",
                               "ignore_result", "task_type", "reply_to", "retry", "retry_policy",
-                              "stamped_headers", "root_id", "parent_id", "result_cls"):
+                              "stamped_headers", "result_cls"):
                 options.pop(ignorable, None)
             run = driver.push(task_self, args or (), kwargs or {}, task_id=task_id,
                               link=link, link_error=link_error, **known, **options)
-            return AsyncResult(run.task_id, app=task_self.app)
+            return _VirtualAsyncResult(run.task_id, app=task_self.app, driver=driver)
 
         def signature_from_request(task_self, request=None, args=None, kwargs=None,
                                    queue=None, **extra_options):
@@ -245,6 +324,8 @@ class VirtualCelery:
                                    ("chain", run.chain)):
                     if key not in extra_options:
                         signature.options[key] = list(value)
+                if "headers" not in extra_options and run.headers is not None:
+                    signature.options["headers"] = copy.deepcopy(run.headers)
             return signature
 
         Task.signature_from_request = signature_from_request
@@ -303,6 +384,19 @@ class VirtualCelery:
     def pop(self) -> TaskRun:
         return heapq.heappop(self._heap)
 
+    def due_at(self, when: datetime) -> list[TaskRun]:
+        """Highest-priority queued tasks due at exact instant ``when`` (FIFO order)."""
+        at_when = [r for r in self._heap if r.due_at == when]
+        if not at_when:
+            return []
+        best_prio = min(r.neg_priority for r in at_when)
+        return sorted((r for r in at_when if r.neg_priority == best_prio), key=lambda r: r.seq)
+
+    def pop_run(self, run: TaskRun) -> TaskRun:
+        self._heap.remove(run)
+        heapq.heapify(self._heap)
+        return run
+
     def find_pending(self, predicate: Callable[[TaskRun], bool]) -> list[TaskRun]:
         return [r for r in self._heap if predicate(r)]
 
@@ -339,6 +433,7 @@ class VirtualCelery:
                            "redelivered": True, "redeliver": False, "due_at": self.clock.now(),
                            "result": None, "state": None, "error": None,
                            "started_at": None, "finished_at": None})
+        self.runs_by_id[again.task_id] = again
         heapq.heappush(self._heap, again)
         self.enqueued.append(again)
         return again
@@ -421,10 +516,12 @@ class VirtualCelery:
         task = run.task
         app = task._get_app()
         task = app._tasks[task.name]
+        self.runs_by_id[run.task_id] = run
         request = {
-            "id": run.task_id, "task": task.name, "parent_id": None, "root_id": run.task_id,
+            "id": run.task_id, "task": task.name, "parent_id": run.parent_id, "root_id": run.root_id or run.task_id,
             "retries": run.retries, "is_eager": False, "logfile": None, "loglevel": 0,
-            "hostname": gethostname(), "callbacks": None, "errbacks": None, "headers": None,
+            "hostname": gethostname(), "callbacks": None, "errbacks": None,
+            "headers": copy.deepcopy(run.headers),
             "ignore_result": False, "delivery_info": {"is_eager": False, "exchange": None,
                                                      "routing_key": run.queue, "priority": run.priority,
                                                      "redelivered": run.redelivered},

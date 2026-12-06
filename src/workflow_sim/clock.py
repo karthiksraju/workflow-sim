@@ -41,10 +41,12 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import heapq
+import math
 import os
 import selectors
 import sysconfig
 import threading
+import time as _time_mod
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
@@ -56,6 +58,16 @@ from workflow_sim import time as default_seam, runtime as default_bridge
 
 #: The execution (engine WorkItem) the current thread/coroutine belongs to.
 current_item: contextvars.ContextVar[Any] = contextvars.ContextVar("sim_current_item", default=None)
+#: Pool worker thread owner (set by Engine._patch_run_in_executor).
+pool_owner: contextvars.ContextVar[Any] = contextvars.ContextVar("sim_pool_owner", default=None)
+#: True during adapter import, setup and check evaluation in a public worker.
+adapter_phase: contextvars.ContextVar[bool] = contextvars.ContextVar("sim_adapter_phase", default=False)
+
+real_monotonic = _time_mod.monotonic
+real_monotonic_ns = _time_mod.monotonic_ns
+real_perf_counter = _time_mod.perf_counter
+real_perf_counter_ns = _time_mod.perf_counter_ns
+real_sleep = _time_mod.sleep
 
 _real_loop_time = asyncio.BaseEventLoop.time
 _real_call_later = asyncio.BaseEventLoop.call_later
@@ -92,6 +104,17 @@ def range_error(start: datetime, when: datetime) -> Optional[str]:
 def _loop_time(us: int) -> float:
     """The loop time of whole microsecond ``us`` since the clock start."""
     return us / 1_000_000 + float(_LOOP_EPOCH)
+
+
+def _loop_time_ns(us: int) -> int:
+    """Monotonic nanoseconds matching :func:`_loop_time`."""
+    return (_LOOP_EPOCH * 1_000_000 + us) * 1_000
+
+
+def _in_virtual_context(active: "VirtualClock", *, include_standalone: bool) -> bool:
+    if active.scheduler.engine is None:
+        return include_standalone
+    return current_item.get(None) is not None or pool_owner.get(None) is not None or adapter_phase.get(False)
 
 
 class SimulatedWorkerCrash(BaseException):
@@ -173,6 +196,10 @@ class Scheduler:
         with self.cv:
             timed = [p for p in self.parks if p.when is not None and not p.woken]
             return min(timed) if timed else None
+
+    def parks_at(self, when: datetime) -> list[Park]:
+        with self.cv:
+            return sorted((p for p in self.parks if p.when == when and not p.woken), key=lambda p: p.seq)
 
     def parks_for(self, item) -> list[Park]:
         with self.cv:
@@ -282,6 +309,9 @@ class _VirtualSelector:
             sched.unpark(p)
         if owner is not None and owner.abandoned:
             _freeze_forever()          # guarded frame: an abandoned loop never continues
+        engine = sched.engine
+        if engine is not None and getattr(engine, "schedule", "fifo") != "fifo":
+            engine._reorder_due_timers(self._loop)
         return events
 
 
@@ -444,12 +474,69 @@ class VirtualClock:
                         sched.engine.on_timers_dropped(item, live)
                 return _real_loop_close(loop_self)
 
+            def _monotonic():
+                active = _ACTIVE[-1] if _ACTIVE else None
+                if active is not None and _in_virtual_context(active, include_standalone=True):
+                    return _loop_time(active.elapsed_us())
+                return real_monotonic()
+
+            def _monotonic_ns():
+                active = _ACTIVE[-1] if _ACTIVE else None
+                if active is not None and _in_virtual_context(active, include_standalone=True):
+                    return _loop_time_ns(active.elapsed_us())
+                return real_monotonic_ns()
+
+            def _perf_counter():
+                active = _ACTIVE[-1] if _ACTIVE else None
+                if active is not None and _in_virtual_context(active, include_standalone=False):
+                    return _loop_time(active.elapsed_us())
+                return real_perf_counter()
+
+            def _perf_counter_ns():
+                active = _ACTIVE[-1] if _ACTIVE else None
+                if active is not None and _in_virtual_context(active, include_standalone=False):
+                    return _loop_time_ns(active.elapsed_us())
+                return real_perf_counter_ns()
+
+            def _sleep(seconds):
+                active = _ACTIVE[-1] if _ACTIVE else None
+                if active is None:
+                    return real_sleep(seconds)
+                sched = active.scheduler
+                item = current_item.get(None) or pool_owner.get(None)
+                if sched.engine is None or item is None:
+                    return real_sleep(seconds)
+                if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+                    return real_sleep(seconds)
+                if math.isnan(seconds) or seconds < 0:
+                    raise ValueError("sleep length must be non-negative")
+                if math.isinf(seconds):
+                    reason = "infinite time.sleep() is not modelled by the simulator"
+                    sched.engine.unsupported.append(reason)
+                    raise RuntimeError(reason)
+                if seconds == 0:
+                    return None
+                running_loop = asyncio._get_running_loop()
+                if running_loop is not None and running_loop is getattr(item, "loop", None):
+                    reason = ("blocking time.sleep() inside a running event loop; "
+                              "use await asyncio.sleep() instead")
+                    sched.engine.unsupported.append(reason)
+                    from workflow_sim.engine import UnsupportedFeature  # noqa: PLC0415
+                    raise UnsupportedFeature(reason)
+                active.asyncio_bridge.run_coro_sync(asyncio.sleep(seconds))
+                return None
+
             asyncio.BaseEventLoop.time = _time
             asyncio.BaseEventLoop.call_later = _call_later
             asyncio.BaseEventLoop.call_at = _call_at
             asyncio.selector_events.BaseSelectorEventLoop.__init__ = _init
             asyncio.BaseEventLoop.call_soon_threadsafe = _call_soon_threadsafe
             asyncio.BaseEventLoop.close = _close
+            _time_mod.monotonic = _monotonic
+            _time_mod.monotonic_ns = _monotonic_ns
+            _time_mod.perf_counter = _perf_counter
+            _time_mod.perf_counter_ns = _perf_counter_ns
+            _time_mod.sleep = _sleep
         _ACTIVE.append(self)
         # Loops that already exist (the jobs background loop, a running test loop).
         try:
@@ -486,6 +573,11 @@ class VirtualClock:
             asyncio.selector_events.BaseSelectorEventLoop.__init__ = _real_selector_init
             asyncio.BaseEventLoop.call_soon_threadsafe = _real_call_soon_threadsafe
             asyncio.BaseEventLoop.close = _real_loop_close
+            _time_mod.monotonic = real_monotonic
+            _time_mod.monotonic_ns = real_monotonic_ns
+            _time_mod.perf_counter = real_perf_counter
+            _time_mod.perf_counter_ns = real_perf_counter_ns
+            _time_mod.sleep = real_sleep
         if self._traveller is not None:
             self._traveller.stop()
             self._traveller = None

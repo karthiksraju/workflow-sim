@@ -12,6 +12,8 @@ import time
 import traceback
 from typing import Optional
 
+_real_monotonic = time.monotonic
+
 _NOISE = ('/workflow_sim/', '/celery/', '/kombu/', '/billiard/', '/asyncio/',
           '/concurrent/futures/', '/threading.py', '/contextvars', '/time_machine',
           '<frozen importlib', '/importlib/__init__.py')
@@ -93,7 +95,7 @@ def phase(text: str) -> None:
     samplers run at most every 50 ms of real time."""
     global _last_hook
     if _hooks:
-        now = time.monotonic()
+        now = _real_monotonic()
         if now - _last_hook >= 0.05:
             _last_hook = now
             for fn in _hooks:

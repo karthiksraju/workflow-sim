@@ -51,7 +51,8 @@ def _app_stack(dump: str, limit: int = 15) -> str:
 def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
         seed: int = 0, max_steps: int = 100_000, wall_timeout: float = 30,
         project_dir: str | Path | None = None, start_at: str | None = None,
-        path: list | None = None, dists: list | None = None) -> dict:
+        path: list | None = None, dists: list | None = None,
+        schedule: str | None = None) -> dict:
     """Run one trusted adapter in a fresh process and return a JSON result.
 
     Invalid caller configuration raises ValueError. Execution failures return an
@@ -64,6 +65,10 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
                'duration': duration, 'seed': seed, 'max_steps': max_steps}
     if start_at is not None:
         request['start_at'] = normalize_start_at(start_at)
+    if schedule is not None and schedule != 'fifo':
+        request['schedule'] = schedule
+    elif schedule == 'fifo':
+        pass
     validate_request(request)
     if type(wall_timeout) not in (int, float) or not math.isfinite(wall_timeout) or not 0 < wall_timeout <= 3600:
         raise ValueError('wall_timeout must be finite seconds in (0, 3600]')
@@ -80,9 +85,10 @@ def run(adapter: str, *, inputs: dict | None = None, duration: float = 60,
         (root / 'scratch').mkdir()
         command = [sys.executable, '-s', '-P', '-m', 'workflow_sim._worker', str(root / 'request.json'),
                    str(root / 'result.json'), attempt, str(project), str(root / 'scratch')]
-        # Ignore caller Python overrides while fixing hash iteration order per seed.
+        # Ignore caller Python overrides while fixing hash iteration order and timezone.
         env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}
         env['PYTHONHASHSEED'] = str(seed % 2**32)
+        env['TZ'] = 'UTC'
         env['WORKFLOW_SIM_STACK_DUMP_AFTER'] = str(max(0.5, wall_timeout * 0.9))
         if os.environ.get('PYTHONPATH'):
             env['WORKFLOW_SIM_CALLER_PYTHONPATH'] = os.environ['PYTHONPATH']

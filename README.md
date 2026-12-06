@@ -54,6 +54,19 @@ uv run workflow-sim workflow_sim.examples.retry:build --inputs broken.json --dur
 This returns `ASSERTION_FAILED` (exit 1): two deliveries where one was expected.
 Read the `actual` and `expected` values in the result.
 
+To certify a scenario across hermeticity, repeat determinism, multiple
+tie-breaking schedules (`fifo`, `reverse`, and seeded `random`), and its
+negative control in one command:
+
+```sh
+uv run workflow-sim verify workflow_sim.examples.retry:build --duration 10 --broken-inputs '{"broken": true}' --summary
+```
+
+`verify` returns `CERTIFIED` only when all five gates pass, `PASS_UNCONTROLLED`
+when no negative control was supplied, and `FAILED` with a reproducible
+counterexample command if any repeat diverges, any explored schedule fails, or
+the negative control fails to trigger `ASSERTION_FAILED`.
+
 ## Agent setup
 
 The [workflow-sim skill](skills/workflow-sim/SKILL.md) guides an agent through

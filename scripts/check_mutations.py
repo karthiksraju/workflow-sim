@@ -33,6 +33,22 @@ MUTANTS = [
     ('retain-stale-cli-pass', 'cli.py',
      'output = _output_on_parse_error(argv)', 'output = None',
      'test_adversarial_regressions.py::test_cli_parse_failures_remove_stale_pass'),
+    ('leak-monotonic-clock', 'clock.py',
+     'if active is not None and _in_virtual_context(active, include_standalone=True):\n                    return _loop_time(active.elapsed_us())',
+     'if False:\n                    return _loop_time(active.elapsed_us())',
+     'test_projection_confidence.py::test_monotonic_and_perf_counter_advance_with_virtual_time'),
+    ('drop-celery-headers', 'celery_driver.py',
+     '"headers": copy.deepcopy(run.headers),',
+     '"headers": None,',
+     'test_projection_confidence.py::test_celery_headers_preserved_across_retries_and_isolated_from_mutation'),
+    ('ignore-schedule-reverse', 'engine.py',
+     'if self.schedule == "reverse":\n                    group.reverse()',
+     'if False:\n                    group.reverse()',
+     'test_projection_confidence.py::test_schedule_exploration_catches_hidden_race_inside_asyncio_gather'),
+    ('skip-determinism-check', 'verify.py',
+     "if rep['outcome'] != 'PASS' or rep['evidence_sha256'] != baseline_digest:",
+     "if rep['outcome'] != 'PASS':",
+     'test_projection_confidence.py::test_verify_catches_non_determinism'),
 ]
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -43,7 +59,7 @@ output.mkdir(parents=True, exist_ok=True)
 source = Path(__file__).resolve().parents[1]
 env = {k: v for k, v in os.environ.items() if not k.startswith('PYTHON')}
 env.update(PYTEST_DISABLE_PLUGIN_AUTOLOAD='1', PYTHONDONTWRITEBYTECODE='1')
-report = {'scope': 'six curated simulator defects; no global mutation score', 'mutants': []}
+report = {'scope': f'{len(MUTANTS)} curated simulator defects; no global mutation score', 'mutants': []}
 
 with tempfile.TemporaryDirectory(prefix='workflow-sim-mutations-') as directory:
     root = Path(directory)
@@ -55,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='workflow-sim-mutations-') as directory:
         shutil.copy2(source / name, copy / name)
     python = str(root / 'env/bin/python')
     with (output / 'install.log').open('w') as log:
-        subprocess.run(['uv', 'sync', '--locked', '--project', str(copy), '--python', sys.executable],
+        subprocess.run(['uv', 'sync', '--locked', '--extra', 'celery', '--project', str(copy), '--python', sys.executable],
                        env={**env, 'UV_PROJECT_ENVIRONMENT': str(root / 'env')},
                        stdout=log, stderr=subprocess.STDOUT, check=True)
     # Child runners launch this interpreter themselves: verify its installed import
@@ -97,4 +113,4 @@ with tempfile.TemporaryDirectory(prefix='workflow-sim-mutations-') as directory:
             print(name, 'detected by behavioral assertion', flush=True)
         finally:
             path.write_text(original)
-print('All six targeted mutations detected; baseline passed')
+print(f'All {len(MUTANTS)} targeted mutations detected; baseline passed')

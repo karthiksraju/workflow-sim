@@ -120,11 +120,14 @@ addressing these outcomes. Null evidence means the worker did not produce a
 verified result; inspect the supervisor error first.
 
 Repeat with the same code, dependencies, fixtures, inputs, seed and horizon;
-compare `evidence_sha256`. Investigate differences before calling the case
-reproducible (for example, an adapter may record real elapsed time). Then vary
-relevant failure points or ordering. Use stock asyncio or an independent reference where practical. If two
-models disagree, resolve the boundary assumption before claiming confidence.
-More seeds do not establish more business or live-system coverage by themselves.
+compare `evidence_sha256`. Or run `workflow-sim verify my_adapter:build --broken-inputs ... --schedules 8 --summary`
+to automatically check hermeticity, repeat determinism, tie-breaking schedule
+robustness (`fifo`, `reverse`, and seeded `random`), and negative-control
+assertion sensitivity in one report. Investigate any non-determinism or schedule
+counterexample before claiming confidence. Use stock asyncio or an independent
+reference where practical. If two models disagree, resolve the boundary
+assumption before claiming confidence. More seeds do not establish more business
+or live-system coverage by themselves.
 
 Report the application/library revisions, Python/dependencies, commands, inputs,
 seed, horizon, modeled contracts, original/fixed outcomes and exact assertions.

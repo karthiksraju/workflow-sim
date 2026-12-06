@@ -48,7 +48,7 @@ from typing import Any, Callable, Optional
 from workflow_sim import runtime as asyncio_compat
 from workflow_sim.celery_driver import TaskRun, VirtualCelery
 from workflow_sim.clock import (SimulatedWorkerCrash, VirtualClock, _freeze_forever, critical, current_item, fence,
-                                   guard_code)
+                                   guard_code, pool_owner as _pool_owner, real_monotonic as _real_monotonic)
 from workflow_sim.ledger import Ledger
 from workflow_sim import diagnostics as _diag
 
@@ -66,8 +66,6 @@ _owned_pool_submit: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "sim_owned_pool_submit", default=False)
 _managed_thread_start: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "sim_managed_thread_start", default=False)
-_pool_owner: contextvars.ContextVar[Optional["WorkItem"]] = contextvars.ContextVar(
-    "sim_pool_owner", default=None)
 
 
 @dataclass(order=True)
@@ -212,8 +210,15 @@ class RunReport:
 class Engine:
     def __init__(self, *, start: datetime, seed: int = 0, max_steps: int = 200_000,
                  max_real_seconds: float = 600.0, concurrency: Optional[int] = None,
-                 clock_seam=None, asyncio_bridge=None, log_module=None, strict_lifecycle=False):
+                 clock_seam=None, asyncio_bridge=None, log_module=None, strict_lifecycle=False,
+                 schedule: str = "fifo"):
+        if schedule not in ("fifo", "reverse", "random"):
+            raise ValueError(f"unsupported schedule policy: {schedule!r}")
         self.strict_lifecycle = strict_lifecycle
+        self.schedule = schedule
+        self._schedule_rng = random.Random(f"schedule:{int(seed)}")
+        self._schedule_lock = threading.Lock()
+        self._tie_breaks = 0
         self._async_futures = []
         self._async_failures = []
         self.start = start if start.tzinfo else start.replace(tzinfo=timezone.utc)
@@ -792,7 +797,7 @@ class Engine:
                 # late timer); the engine never advances past it.
                 if all(w.is_parked(sched) for w in self.active) and not any(p.woken for p in sched.parks):
                     break
-                remaining = real_budget_deadline - _real_time.monotonic()
+                remaining = real_budget_deadline - _real_monotonic()
                 if remaining <= 0:
                     # Freeze atomically with detection: still holding sched.cv,
                     # snapshot before constructing (a stall between
@@ -967,10 +972,45 @@ class Engine:
                               "result": _brief(run.result), "reason": run.error,
                               "retries": run.retries, "delivery": run.delivery})
 
+    def _reorder_due_timers(self, loop) -> None:
+        """Under non-FIFO schedules, deterministically reorder equal-deadline
+        TimerHandles inside a single asyncio loop before _run_once pops them."""
+        scheduled = getattr(loop, "_scheduled", None)
+        ready = getattr(loop, "_ready", None)
+        if not scheduled or ready is None:
+            return
+        end_time = loop.time() + getattr(loop, "_clock_resolution", 5e-7)
+        due = [h for h in scheduled if not h._cancelled and h._when < end_time]
+        if len(due) < 2:
+            return
+        groups: dict[float, list] = {}
+        for h in sorted(due, key=lambda x: x._when):
+            groups.setdefault(h._when, []).append(h)
+        if not any(len(g) > 1 for g in groups.values()):
+            return
+        ordered = []
+        for when_key in sorted(groups):
+            group = groups[when_key]
+            if len(group) > 1:
+                self._tie_breaks += 1
+                if self.schedule == "reverse":
+                    group.reverse()
+                elif self.schedule == "random":
+                    with self._schedule_lock:
+                        self._schedule_rng.shuffle(group)
+            ordered.extend(group)
+        due_ids = {id(h) for h in ordered}
+        remaining = [h for h in scheduled if id(h) not in due_ids]
+        heapq.heapify(remaining)
+        scheduled[:] = remaining
+        for h in ordered:
+            h._scheduled = False
+            ready.append(h)
+
     def step(self, *, horizon: Optional[datetime] = None) -> Optional[str]:
         """Run the single earliest due piece of work. Returns what ran
         ("item" / "task" / "timer") or None when nothing is due before the horizon."""
-        deadline = _real_time.monotonic() + self.max_real_seconds
+        deadline = _real_monotonic() + self.max_real_seconds
         self._wait_until_parked(deadline)
         nxt = self._next_due()
         if nxt is None:
@@ -986,15 +1026,39 @@ class Engine:
             exc = _BudgetExceeded(f"step budget {self.max_steps} exhausted")
             exc.interrupted = frozen
             raise exc
-        self.clock.advance_to(when, reason=source)
-        if source == "item":
-            self._run_item(heapq.heappop(self._heap))
-        elif source == "task":
-            self._run_task(self.celery.pop())
+        if self.schedule == "fifo":
+            self.clock.advance_to(when, reason=source)
+            if source == "item":
+                self._run_item(heapq.heappop(self._heap))
+            elif source == "task":
+                self._run_task(self.celery.pop())
+            else:
+                park = self.clock.scheduler.earliest()
+                if park is not None:
+                    self.clock.scheduler.wake(park)
         else:
-            park = self.clock.scheduler.earliest()
-            if park is not None:
-                self.clock.scheduler.wake(park)
+            items = sorted((i for i in self._heap if i.at == when), key=lambda i: i.seq)
+            tasks = self.celery.due_at(when) if self._task_slots_free() else []
+            parks = self.clock.scheduler.parks_at(when)
+            candidates = ([("item", x) for x in items]
+                          + [("task", x) for x in tasks]
+                          + [("timer", x) for x in parks])
+            if len(candidates) > 1:
+                self._tie_breaks += 1
+            if self.schedule == "reverse":
+                source, chosen = candidates[-1]
+            else:
+                with self._schedule_lock:
+                    source, chosen = self._schedule_rng.choice(candidates)
+            self.clock.advance_to(when, reason=source)
+            if source == "item":
+                self._heap.remove(chosen)
+                heapq.heapify(self._heap)
+                self._run_item(chosen)
+            elif source == "task":
+                self._run_task(self.celery.pop_run(chosen))
+            else:
+                self.clock.scheduler.wake(chosen)
         # Let the started/woken work run until it parks or finishes so that the
         # next decision sees its effects (deterministic handoff).
         self._wait_until_parked(deadline)
@@ -1007,7 +1071,7 @@ class Engine:
         when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
         self.horizon = when
         started = self.clock.now()
-        real_start = _real_time.monotonic()
+        real_start = _real_monotonic()
         steps_before = self._steps
         stop = "horizon"
         interrupted = None
@@ -1023,7 +1087,7 @@ class Engine:
                 # section: a completion between a true condition and the freeze
                 # would otherwise retire work the verdict must show.
                 with sched.cv:
-                    over = _real_time.monotonic() - real_start > self.max_real_seconds
+                    over = _real_monotonic() - real_start > self.max_real_seconds
                     frozen = self._freeze_unfinished() if over else None
                 if over:
                     outer = _BudgetExceeded("real time budget exhausted")

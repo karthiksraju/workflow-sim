@@ -211,12 +211,12 @@ def build(c):
 def test_timeout_reaps_worker_before_delayed_filesystem_effect(tmp_path):
     marker = tmp_path / 'must-not-exist'
     pidfile = tmp_path / 'worker-pid'
-    result = adapter(tmp_path, f'''import asyncio, os, time
+    result = adapter(tmp_path, f'''import asyncio, os, select
 from pathlib import Path
 def build(c):
  Path({str(pidfile)!r}).write_text(str(os.getpid()))
  def delayed():
-  time.sleep(2)
+  select.select([], [], [], 2)
   Path({str(marker)!r}).write_text('escaped worker')
  async def task():
   await asyncio.to_thread(delayed)
