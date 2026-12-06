@@ -27,7 +27,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv python install
-      - run: uv sync --locked --no-install-project
+      - run: uv sync --locked --extra celery --no-install-project
       - run: uv build
       - run: uv run --no-sync python -m twine check --strict dist/*
       - name: Test installed wheel outside source tree
@@ -71,7 +71,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv python install
-      - run: uv sync --locked --no-install-project
+      - run: uv sync --locked --extra celery --no-install-project
       - run: uv build
       - run: uv pip install --python .venv/bin/python --no-deps dist/*.whl
       - name: Real prefork worker and Redis differential checks
