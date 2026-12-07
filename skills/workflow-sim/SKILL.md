@@ -16,10 +16,12 @@ observable failure, and checks the fix under the same modeled conditions.
    If absent, clone `https://github.com/karthiksraju/workflow-sim.git` into a separate
    directory and select the intended tag or commit. Public HTTPS access needs no
    GitHub credentials.
-   For new users, start with `v0.1.0a5`, the first tag with this skill, uv setup
-   and MIT metadata. Earlier tags lack the skill and contain private-era setup
-   text: keep this skill's checkout separate and use public HTTPS when inspecting
-   one. Read the selected revision's `README.md` and `pyproject.toml`.
+   For new users, start with `v0.1.0a6` (CPython 3.12–3.13, optional `[celery]`
+   extra, `workflow-sim doctor`, `workflow-sim verify`, and virtualized
+   monotonic/sleep clocks). Earlier tags (including `v0.1.0a5` and private-era
+   tags) have narrower runtime support; keep this skill's checkout separate and
+   use public HTTPS when inspecting one. Read the selected revision's
+   `README.md` and `pyproject.toml`.
    Support on a newer branch does not change an older tag's Python requirements.
 3. Use the application's compatible environment, or an isolated uv project with
    its required application dependencies. Pin workflow-sim to an immutable commit
