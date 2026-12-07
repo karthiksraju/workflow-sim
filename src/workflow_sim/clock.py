@@ -44,6 +44,7 @@ import heapq
 import math
 import os
 import selectors
+import sys
 import sysconfig
 import threading
 import time as _time_mod
@@ -505,6 +506,14 @@ class VirtualClock:
                 sched = active.scheduler
                 item = current_item.get(None) or pool_owner.get(None)
                 if sched.engine is None or item is None:
+                    return real_sleep(seconds)
+                # Stdlib internal OS polling (e.g. subprocess.Popen._wait) is not
+                # application virtual-time sleep; let it wait on the real OS clock.
+                try:
+                    caller = sys._getframe(1)
+                except ValueError:
+                    caller = None
+                if caller is not None and _harness_code(caller.f_code):
                     return real_sleep(seconds)
                 if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
                     return real_sleep(seconds)

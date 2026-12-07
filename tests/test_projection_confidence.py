@@ -159,6 +159,33 @@ def test_blocking_time_sleep_inside_async_coroutine_is_unsupported(tmp_path):
     assert any('blocking time.sleep()' in u for u in res['evidence']['unsupported'])
 
 
+def test_stdlib_internal_sleep_is_not_hijacked_by_virtual_sleep(tmp_path):
+    """CPython stdlib internal polling (e.g. subprocess.Popen._wait) calling
+    time.sleep() inside an in-process Engine must wait on the real OS clock
+    rather than advancing virtual time or raising UNSUPPORTED."""
+    import asyncio
+    import subprocess
+    from datetime import datetime, timedelta, timezone
+    from workflow_sim.engine import Engine
+    from workflow_sim import runtime as bridge
+
+    t0 = datetime(2099, 1, 1, tzinfo=timezone.utc)
+    seen = {}
+    engine = Engine(start=t0)
+    with engine:
+        async def run_subproc():
+            proc = subprocess.run([sys.executable, '-c', 'import time; time.sleep(0.05); print("ok")'],
+                                  capture_output=True, text=True, timeout=10, check=True)
+            seen['stdout'] = proc.stdout.strip()
+            seen['elapsed'] = engine.clock.elapsed().total_seconds()
+        engine.at(t0, 'scenario', 'subproc', lambda: bridge.run_coro_sync(run_subproc()))
+        rep = engine.run_until(t0 + timedelta(seconds=10))
+    assert rep.stop_reason == 'horizon'
+    assert not engine.unsupported, engine.unsupported
+    assert not rep.callback_failures, rep.callback_failures
+    assert seen == {'stdout': 'ok', 'elapsed': 0.0}
+
+
 # ---------------------------------------------------------------------------
 # 3. Timezone pinning & subprocess/exec guards
 # ---------------------------------------------------------------------------
