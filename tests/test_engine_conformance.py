@@ -439,6 +439,7 @@ def test_abandoned_thread_blocked_in_a_c_call_never_continues(shape):
     PY_START alone cannot stop it, and a builtin effect (list.append) or a
     plain store on the same line is not a call either. The instruction-level
     fence freezes the very next bytecode. Reviewer holdout crash_c_return_effect."""
+    import select  # noqa: PLC0415
     import time as _real
     from datetime import datetime, timezone
     from workflow_sim.engine import Engine as World
@@ -447,11 +448,11 @@ def test_abandoned_thread_blocked_in_a_c_call_never_continues(shape):
     state: dict = {}
 
     def builtin_call_after_c_return():
-        _real.sleep(0.3)
+        select.select([], [], [], 0.3)
         seen.append("effect after abandonment")
 
     def same_line_store_after_c_return():
-        state["k"] = (_real.sleep(0.3), "effect after abandonment")[1]
+        state["k"] = (select.select([], [], [], 0.3), "effect after abandonment")[1]
 
     body = {"builtin_call_after_c_return": builtin_call_after_c_return,
             "same_line_store_after_c_return": same_line_store_after_c_return}[shape]
@@ -496,7 +497,7 @@ def test_executor_work_keeps_the_execution_runnable(via):
     effect it produces lands before later items. Found by the paused
     full-profile unit (real ffprobe work let 900 virtual seconds pass); the run
     also ended INCOMPLETE with the execution in flight."""
-    import time as _real
+    import select
     from datetime import datetime, timedelta, timezone
     from workflow_sim.engine import Engine as World
     T0 = datetime(2099, 1, 1, tzinfo=timezone.utc)
@@ -506,9 +507,9 @@ def test_executor_work_keeps_the_execution_runnable(via):
     def body():
         async def co():
             if via == "to_thread":
-                await asyncio.to_thread(_real.sleep, 0.3)
+                await asyncio.to_thread(select.select, [], [], [], 0.3)
             elif via == "run_in_executor":
-                await asyncio.get_running_loop().run_in_executor(None, _real.sleep, 0.3)
+                await asyncio.get_running_loop().run_in_executor(None, select.select, [], [], [], 0.3)
             else:
                 await asyncio.get_running_loop().run_in_executor(_SlowHandoffExecutor(), lambda: None)
             seen.append(("effect", w.clock.elapsed().total_seconds()))

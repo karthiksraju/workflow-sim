@@ -3,9 +3,22 @@
 ## Supported API
 
 `workflow_sim.run(adapter, *, inputs=None, duration=60, seed=0,
-max_steps=100_000, wall_timeout=30, project_dir=None, start_at=None)` returns a JSON-compatible
+max_steps=100_000, wall_timeout=30, project_dir=None, start_at=None,
+path=None, dists=None, schedule=None)` returns a JSON-compatible
 dict. `adapter` is an explicit `module:function`, imported in a new child process.
 The factory receives one context, configures it, and returns `None`.
+
+`workflow_sim.verify(adapter, *, inputs=None, broken_inputs=None,
+expected_broken_checks=None, duration=60, seed=0, schedules=8,
+repeat_determinism=2, require_hermetic=True, max_steps=100_000,
+wall_timeout=30, project_dir=None, start_at=None, path=None, dists=None)`
+(CLI: `workflow-sim verify`) runs a multi-gate certification check: baseline
+FIFO run, hermeticity audit, identical-seed repeat determinism (`evidence_sha256`
+equality), multi-schedule exploration (`fifo`, `reverse`, and seeded `random`),
+and an optional negative control (`broken_inputs` must produce `ASSERTION_FAILED`).
+It returns `verdict` (`CERTIFIED`, `PASS_UNCONTROLLED`, or `FAILED`), per-gate
+evidence, a reproducible `counterexample` on failure, and explicit
+`unverified_assumptions`.
 
 Caller validation raises `ValueError`; an unsupported platform raises
 `RuntimeError`. A failed worker produces a non-PASS result. Each call gets a new
@@ -28,9 +41,39 @@ zero. Wall-clock reads, asyncio timers and absolute Celery ETAs share this origi
 Omitting it preserves the old default request and configuration shape.
 
 `project_dir` defaults to the caller's directory and supplies Python import
-resolution. The child's current directory is temporary. Dependencies must be
-installed in the caller's environment; caller `PYTHONPATH` is ignored. Other
-non-Python environment variables are inherited, including credentials if present.
+resolution; `path=[...]` (CLI `--path`, repeatable) adds further import roots. The
+child's current directory is temporary. Dependencies must be installed in the
+caller's environment; caller `PYTHONPATH` is ignored (a `ModuleNotFoundError` says
+so). For a source tree on `--path` with a `pyproject.toml` or `setup.cfg`, the
+worker writes package metadata (name, version, entry points) so
+`importlib.metadata` works; `dists=[{"name", "version"}]` (CLI `--dist NAME=VERSION`)
+adds others. Other non-Python environment variables are inherited, including
+credentials if present, except `TZ` is pinned to `UTC` (`time.tzset()`) so naive
+local-time reads do not vary across host timezones. Before the adapter loads, the worker sets known offline
+switches if unset (`LITELLM_LOCAL_MODEL_COST_MAP`, `AWS_EC2_METADATA_DISABLED`,
+Hugging Face/Transformers offline, telemetry off), answers
+`ctypes.util.find_library` without a subprocess, and gives `uuid.getnode` a
+seeded node instead of probing interfaces. `subprocess.Popen`, `os.system`,
+`os.popen`, `os.fork*`, `os.posix_spawn*`, and `os.exec*` are guarded as
+subprocess violations.
+
+### Why a run is UNSUPPORTED
+
+`evidence.unsupported` lists every reason: a blocked network, DNS or subprocess
+call with the code that made it (even when the application caught the error);
+script calls on fakeredis without the `lupa` Lua engine (Lua locks did not run);
+a connected socket opened outside Python's `socket` module that is not a declared
+boundary (Linux, sampled from `/proc`); unsupported Celery features or versions.
+Celery is optional: without `workflow-sim[celery]`, or with a version outside
+5.6.x, publishing a task is UNSUPPORTED instead of failing at import.
+
+### Failure detail
+
+Task and callback failures in `evidence.report` carry a `traceback` with
+application frames first. A setup error includes one in `error`. A wall-timeout
+`INCOMPLETE` names `--wall-timeout`, the phase that was running (adapter import,
+factory, which scenario item or task) and the busiest application frames from a
+stack sample. `provenance.runner.wall_timeout` records the limit used.
 
 ## Context
 
@@ -40,6 +83,21 @@ non-Python environment variables are inherited, including credentials if present
   and reads actual final state after the horizon. Names must be unique. Comparison
   uses canonical JSON, including types: `true` differs from `1`.
 - `record(event, **json_data)` records an immutable, causally attributed event.
+- Values given to `expect` and `record` are JSON-normalized at the boundary:
+  tuples become lists; any other non-JSON value fails with its JSON path and
+  type (for example `expect['seen'].actual.a: set`).
+- `declare_boundary(name, host=, port=)` or `(name, path=)` allows and records a
+  live local service this run deliberately uses (a disposable database). The
+  run is no longer hermetic and the ledger says so.
+- `cleanup(fn)` runs after the checks are evaluated; failures are logged, not
+  verdict-changing.
+- `workflow_sim.contrib.django`: `sqlite_database(ctx, settings_module=...)`
+  copies a migrated template (keyed by the migration files' hash) per run;
+  build it once outside the sim with `python -m workflow_sim.contrib.django
+  build-template --settings mod`. SQLite serializes writers and cannot show
+  races between concurrent requests or tasks; `postgres_clone(ctx, template=..., host=, port=)` creates a
+  fresh database from a migrated template per run through a declared boundary
+  and drops it afterwards.
 - `inputs`, `project_dir`, `scratch_dir` provide scenario inputs and paths.
 - `engine` exposes the experimental kernel for advanced adapters. Its API has no
   compatibility promise during alpha; ordinary adapters should use the methods above.
@@ -70,11 +128,26 @@ runs enable `strict_lifecycle=True` and always terminate their worker process.
 
 ## Ordering and time
 
-Timeline items, Celery tasks and sleeping loops share a scheduler. Equal-time
-items retain insertion order; equal-deadline loops wake in park order. Timeline
-items precede queued tasks, which precede timer wakeups at the same instant.
-Celery ordering and its supported canvas/retry subset are pinned by the conformance
-suite; unsupported features must fail explicitly.
+Timeline items, Celery tasks and sleeping loops share a scheduler. Under the
+default `schedule="fifo"`, equal-time items retain insertion order, equal-deadline
+loops wake in park order, and timeline items precede queued tasks, which precede
+timer wakeups at the same instant. Setting `schedule="reverse"` reverses
+tie-breaking across simultaneous items, equal-priority tasks, parked loops, and
+equal-deadline timers within a single asyncio loop. Setting `schedule="random"`
+samples those equal-timestamp choices deterministically from `seed`. Omitting
+`schedule` (or passing `"fifo"`) preserves the default request and configuration
+shape. Celery ordering, `headers` (immutable across retries), per-call
+`serializer`, `parent_id`/`root_id` lineage, virtual `AsyncResult` state/result
+inspection (with blocking pending `.get()` marked `UNSUPPORTED`), and the
+supported canvas/retry subset are pinned by the conformance suite; unsupported
+features must fail explicitly.
+
+Inside owned executions and the worker adapter lifecycle, `time.monotonic()`,
+`time.monotonic_ns()`, `time.perf_counter()`, and `time.perf_counter_ns()`
+advance in lockstep with virtual time (`loop.time()`). Synchronous `time.sleep()`
+inside owned callbacks, Celery tasks, and thread-pool workers parks on virtual
+time so concurrent work interleaves; calling blocking `time.sleep()` directly
+inside a coroutine on its private event loop is rejected as `UNSUPPORTED`.
 
 Timer instants use whole microseconds. Delays are normalized once through
 `timedelta(seconds=delay)`; absolute loop deadlines use nearest-microsecond,
@@ -129,8 +202,8 @@ Hashes detect changes; they are not signatures or attestations against hostile c
 
 | Result | Exit code |
 | --- | --- |
-| `PASS` | 0 |
-| `ASSERTION_FAILED` | 1 |
+| `PASS` (or `verify` `CERTIFIED`, or `PASS_UNCONTROLLED` without `--require-negative-control`) | 0 |
+| `ASSERTION_FAILED` (or `verify` `FAILED`, or `PASS_UNCONTROLLED` with `--require-negative-control`) | 1 |
 | `INCOMPLETE` | 2 |
 | `UNSUPPORTED` | 3 |
 | `HARNESS_ERROR` or invalid CLI input | 4 |

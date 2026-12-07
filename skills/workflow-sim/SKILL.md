@@ -25,6 +25,11 @@ observable failure, and checks the fix under the same modeled conditions.
    its required application dependencies. Pin workflow-sim to an immutable commit
    or release tag and retain the lockfile. Preserve the application's Python range
    and dependency tooling; report incompatibility rather than forcing a downgrade.
+   workflow-sim needs CPython 3.12 or 3.13. If the app pins another version, make
+   a separate venv with the app's dependencies; its code usually runs unchanged.
+   Install `workflow-sim[celery]` for Celery apps; asyncio-only apps need no Celery.
+   With fakeredis, also install `lupa`, or Lua-based locks silently fail (the run
+   is reported UNSUPPORTED).
    In an existing uv app, use `uv add --dev`; name the dependency/lock files
    changed in your handoff. Dev groups still share version resolution, so use
    a separate environment if the app's constraints conflict. For a new trial,
@@ -86,9 +91,19 @@ uv run --locked workflow-sim my_adapter:build --duration 180 --output applicatio
 ```
 
 Adjust module and duration to the scenario. For adapters elsewhere, pass
-`--project-dir` to the import root. Install application dependencies into the
-invoking environment: the child ignores caller `PYTHONPATH` and uses a temporary
-working directory. Resolve fixture paths through `ctx.project_dir`, not cwd.
+`--project-dir` to the import root and `--path` for every other import root
+(repo root, `src/`). Install application dependencies into the invoking
+environment: the child ignores caller `PYTHONPATH` and uses a temporary working
+directory. Resolve fixture paths through `ctx.project_dir`, not cwd.
+
+Before the first scenario run, run `workflow-sim doctor my_adapter:build` with the
+same `--project-dir`/`--path`/`--dist` and apply each `FIX:` line. Use
+`--output result.json --summary` so the terminal shows the outcome, failed
+checks, failures with tracebacks and unsupported reasons, not the whole ledger.
+A live local service you mean to use (a disposable Postgres) must be declared
+with `ctx.declare_boundary`; otherwise a C client's socket makes the run
+UNSUPPORTED. For Django, `workflow_sim.contrib.django.sqlite_database` or
+`postgres_clone` gives each run a fresh database.
 
 ## Validate the fix and report the boundary
 
@@ -105,11 +120,14 @@ addressing these outcomes. Null evidence means the worker did not produce a
 verified result; inspect the supervisor error first.
 
 Repeat with the same code, dependencies, fixtures, inputs, seed and horizon;
-compare `evidence_sha256`. Investigate differences before calling the case
-reproducible (for example, an adapter may record real elapsed time). Then vary
-relevant failure points or ordering. Use stock asyncio or an independent reference where practical. If two
-models disagree, resolve the boundary assumption before claiming confidence.
-More seeds do not establish more business or live-system coverage by themselves.
+compare `evidence_sha256`. Or run `workflow-sim verify my_adapter:build --broken-inputs ... --schedules 8 --summary`
+to automatically check hermeticity, repeat determinism, tie-breaking schedule
+robustness (`fifo`, `reverse`, and seeded `random`), and negative-control
+assertion sensitivity in one report. Investigate any non-determinism or schedule
+counterexample before claiming confidence. Use stock asyncio or an independent
+reference where practical. If two models disagree, resolve the boundary
+assumption before claiming confidence. More seeds do not establish more business
+or live-system coverage by themselves.
 
 Report the application/library revisions, Python/dependencies, commands, inputs,
 seed, horizon, modeled contracts, original/fixed outcomes and exact assertions.

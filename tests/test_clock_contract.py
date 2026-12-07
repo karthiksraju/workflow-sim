@@ -334,8 +334,10 @@ def test_outer_budget_check_retains_freeze():
     async def sleeper():
         await asyncio.sleep(3600)
 
+    import select
+
     def burn():
-        time.sleep(0.002)  # real burn on the worker thread: churn must outlast the budget
+        select.select([], [], [], 0.002)  # real burn on the worker thread: churn must outlast the budget
 
     with engine:
         engine.at(T0, "task", "sleeper", lambda: asyncio_compat.run_coro_sync(sleeper()))
@@ -378,8 +380,10 @@ def test_outer_freeze_predates_handler_snapshot():
         box["loop"] = loop
         await box["future"]
 
+    import select
+
     def burn():
-        time.sleep(0.002)  # real burn: churn must outlast the budget
+        select.select([], [], [], 0.002)  # real burn: churn must outlast the budget
 
     outcome = {}
 

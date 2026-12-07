@@ -60,7 +60,14 @@ def test_wall_timeout_covers_every_adapter_stage(tmp_path, stage):
             'assertion': 'c.expect("spinning check", spin, 1)'}[stage]
     result = adapter(tmp_path, 'def spin():\n while True: pass\ndef build(c):\n ' + body + '\n', wall_timeout=1)
     assert result['outcome'] == 'INCOMPLETE'
-    assert result['error'] == 'wall time budget exhausted'
+    assert result['error'].startswith('wall time budget exhausted (--wall-timeout 1s); phase: ')
+    # Under load the 1 s limit can land while the worker is still starting; the
+    # phase must then name that earlier step, never a later one.
+    order = ['starting worker', 'importing adapter module', 'calling probe:build',
+             "scenario 'spin'", 'evaluating checks']
+    expected = {'factory': 2, 'callback': 3, 'assertion': 4}[stage]
+    seen = [i for i, p in enumerate(order) if p in result['error']]
+    assert seen and seen[0] <= expected, result['error']
 
 
 def test_future_work_cannot_pass_with_trivial_check(tmp_path):
@@ -156,7 +163,13 @@ def test_cli_failure_replaces_existing_pass_artifact(tmp_path):
 def test_output_flood_is_bounded_and_next_run_works(tmp_path):
     result = adapter(tmp_path, 'def build(c):\n while True: print("x" * 65536)\n', wall_timeout=5)
     assert result['outcome'] == 'INCOMPLETE'
-    assert result['error'] == 'worker output budget exhausted'
+    assert result['error'].startswith('wall time budget exhausted')
+    assert len(result['error']) < 6000
+    # Heavy logging no longer discards the run: checks still come back.
+    (tmp_path / 'noisy.py').write_text('def build(c):\n for _ in range(64): print("x" * 65536)\n c.at(1, "a", lambda: None)\n c.expect("ok", lambda: 1, 2)\n')
+    noisy = run('noisy:build', project_dir=tmp_path)
+    assert noisy['outcome'] == 'ASSERTION_FAILED', noisy
+    assert noisy['provenance']['runner']['output_dropped_bytes'] > 0
     assert run('workflow_sim.examples.retry:build', duration=10)['outcome'] == 'PASS'
 
 
@@ -198,12 +211,12 @@ def build(c):
 def test_timeout_reaps_worker_before_delayed_filesystem_effect(tmp_path):
     marker = tmp_path / 'must-not-exist'
     pidfile = tmp_path / 'worker-pid'
-    result = adapter(tmp_path, f'''import asyncio, os, time
+    result = adapter(tmp_path, f'''import asyncio, os, select
 from pathlib import Path
 def build(c):
  Path({str(pidfile)!r}).write_text(str(os.getpid()))
  def delayed():
-  time.sleep(2)
+  select.select([], [], [], 2)
   Path({str(marker)!r}).write_text('escaped worker')
  async def task():
   await asyncio.to_thread(delayed)

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 SCHEMA_VERSION = 1
 OUTCOMES = {'PASS', 'ASSERTION_FAILED', 'INCOMPLETE', 'UNSUPPORTED', 'HARNESS_ERROR'}
+SCHEDULES = {'fifo', 'reverse', 'random'}
 MAX_REQUEST_BYTES = 1_000_000
 MAX_RESULT_BYTES = 8_000_000
 MAX_OUTPUT_BYTES = 256_000
@@ -35,6 +36,28 @@ def digest(value) -> str:
     return hashlib.sha256(encode(value)).hexdigest()
 
 
+def jsonable(value, path='$'):
+    """Adapter-boundary normalisation (PROTOTYPE): tuples become lists; any other
+    non-JSON value raises ValueError naming its JSON path and type."""
+    if value is None or type(value) in (str, bool, int):
+        return value
+    if type(value) is float:
+        if math.isfinite(value):
+            return value
+        raise ValueError(f'non-finite float {value!r} at {path}')
+    if type(value) in (list, tuple):
+        return [jsonable(v, f'{path}[{i}]') for i, v in enumerate(value)]
+    if type(value) is dict:
+        out = {}
+        for k, v in value.items():
+            if type(k) is not str:
+                raise ValueError(f'non-string key {k!r} ({type(k).__name__}) at {path}')
+            out[k] = jsonable(v, f'{path}.{k}')
+        return out
+    raise ValueError(f'non-JSON value of type {type(value).__name__} at {path}: {str(value)[:80]!r}'
+                     ' (convert it: list(), sorted(), .isoformat(), str())')
+
+
 def json_value(value):
     """Reject implicit JSON coercion (tuple, integer keys, NaN, custom objects)."""
     if value is None or type(value) in (str, bool, int):
@@ -54,8 +77,10 @@ def json_value(value):
 
 def validate_request(request):
     required = {'schema_version', 'adapter', 'inputs', 'duration', 'seed', 'max_steps'}
-    if not required <= set(request) or set(request) - required - {'start_at'}:
+    if not required <= set(request) or set(request) - required - {'start_at', 'schedule'}:
         raise ValueError('unknown or missing request fields')
+    if 'schedule' in request and (type(request['schedule']) is not str or request['schedule'] not in SCHEDULES):
+        raise ValueError(f'schedule must be one of {sorted(SCHEDULES)}')
     if type(request['schema_version']) is not int or request['schema_version'] != SCHEMA_VERSION:
         raise ValueError('unsupported request schema')
     if not isinstance(request['adapter'], str) or not re.fullmatch(
@@ -152,4 +177,4 @@ def validate_result(result, request, attempt):
 
 def configuration(request):
     """Non-payload reproduction settings; input data remains caller-owned."""
-    return {k: request[k] for k in ('adapter', 'duration', 'seed', 'max_steps', 'start_at') if k in request}
+    return {k: request[k] for k in ('adapter', 'duration', 'seed', 'max_steps', 'start_at', 'schedule') if k in request}
