@@ -2,10 +2,34 @@
 
 ## Unreleased
 
-- Add `closure_sha256`/`closure_files` to adapter provenance: the first-party
-  import closure observed after the adapter factory ran. Additive under result
-  schema 1; `source_sha256` semantics unchanged. Schema, verdicts and parent
-  verification are unchanged from alpha 5.
+## 0.1.0a6 — harness trust and projection confidence
+
+- Support CPython 3.12 and 3.13 on Linux and macOS; make Celery an optional
+  extra (`workflow-sim[celery]`).
+- Virtualize `time.monotonic()`, `time.monotonic_ns()`, `time.perf_counter()`,
+  `time.perf_counter_ns()`, and synchronous `time.sleep()` inside owned
+  executions while delegating stdlib internal OS polling to the real clock and
+  rejecting blocking `time.sleep()` inside a running private event loop as
+  `UNSUPPORTED`.
+- Pin worker `TZ=UTC` (`time.tzset()`) and extend subprocess guards to
+  `os.popen` and `os.exec*`.
+- Preserve Celery `headers` immutably across retries, honor per-call
+  `serializer`, propagate `parent_id`/`root_id`, and return a virtual
+  `AsyncResult` reflecting simulated state/results (marking blocking pending
+  `.get()` sticky `UNSUPPORTED`).
+- Add deterministic tie-breaking `schedule` policies (`fifo`, `reverse`,
+  `random`) across items, Celery tasks, parked loops, and equal-deadline timers
+  within an `asyncio` loop, plus `workflow_sim.verify()` / `workflow-sim verify`
+  for five-gate projection certification (baseline, hermeticity, repeat
+  determinism, schedule robustness, and negative-control sensitivity).
+- Add Stage 1 harness trust diagnostics and honesty guards: `/proc` C-socket
+  audit and `ctx.declare_boundary`, `fakeredis` missing-Lua guard, offline
+  import switches, `workflow-sim doctor`, `--path`/`--dist`/`--summary`,
+  `ctx.cleanup`, `workflow_sim.contrib.django` fresh database helpers,
+  trimmed application tracebacks, and wall-timeout phase/stack diagnostics.
+- Add `closure_sha256`/`closure_files` to adapter provenance and atomic
+  in-flight freezing on budget expiry. Expand targeted runtime mutations from 6
+  to 10.
 
 ## 0.1.0a5 — public onboarding alignment
 

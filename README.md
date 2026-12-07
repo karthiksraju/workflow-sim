@@ -29,7 +29,7 @@ trial project. uv obtains a compatible Python and manages the environment:
 ```sh
 uv init --bare --python '>=3.12,<3.14' workflow-sim-trial
 cd workflow-sim-trial
-uv add --dev 'workflow-sim[celery] @ git+https://github.com/karthiksraju/workflow-sim.git@v0.1.0a5'
+uv add --dev 'workflow-sim[celery] @ git+https://github.com/karthiksraju/workflow-sim.git@v0.1.0a6'
 uv run workflow-sim workflow_sim.examples.retry:build --duration 10 --output result.json
 ```
 
